@@ -108,5 +108,17 @@ int main()
     CHECK(r.dump().name() == text);
     CHECK(r.dump().number == kEditBuffer);
     CHECK(r.dump().expectedSize() == data.size());
+
+    // Sent, it is the same dump again, for the edit buffer even if it came from a stored one.
+    auto stored = r.dump();
+    stored.number = 5;
+    stored.romId = 4;
+    const auto sent = encodeForEditBuffer(18, stored);
+    CHECK(sent.size() == 8 && sent[0] == header && sent[1] == packet(1, std::span(data).first(244)));
+    PresetReceiver back;
+    for (const auto &m : sent)
+        CHECK(back.feed(m) == (&m == &sent.back() ? Done : More));
+    CHECK(back.dump().data == data && back.dump().number == kEditBuffer && back.dump().counts == r.dump().counts);
+
     std::printf("all tests passed\n");
 }

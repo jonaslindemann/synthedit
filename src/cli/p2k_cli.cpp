@@ -21,6 +21,8 @@ constexpr const char *kUsage = R"(Usage:
   p2k_cli value ID LAYER [options]          read one parameter of the current preset
   p2k_cli set ID LAYER VALUE [options]      change it, then read it back
                                             ID: see E-mu's specification, LAYER: 1-4
+  p2k_cli stream ID LAYER COUNT INTERVAL    many changes, one every INTERVAL ms, then the old value
+  p2k_cli send FILE [options]               load a saved preset as the current one, then read it back
 
 Options:
   --port P       port for both directions: a number or part of the name
@@ -28,9 +30,11 @@ Options:
   --out P        output port, overrides --port
   --id N         the synth's device ID, 0-126 (default 0)
   --timeout MS   how long to wait for an answer (default 3000)
+  --pause MS     send: pause after each part of the preset (default 150)
   --save FILE    preset: write the received SysEx to a new file
 
-set changes the current preset only, until another one is selected. Nothing is stored.
+set, stream and send change the current preset only, until another one is selected.
+Nothing is stored.
 )";
 
 struct Options {
@@ -38,6 +42,7 @@ struct Options {
     std::string in, out, save;
     int id = 0;
     int timeoutMs = 3000;
+    int pauseMs = 150;
 };
 
 Options parseOptions(int argc, char **argv)
@@ -64,6 +69,8 @@ Options parseOptions(int argc, char **argv)
             o.id = parseInt(a, value(), 0, 126);
         else if (a == "--timeout")
             o.timeoutMs = parseInt(a, value(), 1, 60000);
+        else if (a == "--pause")
+            o.pauseMs = parseInt(a, value(), 0, 5000);
         else if (a.starts_with("--"))
             throw UsageError("unknown option: " + a);
         else
@@ -78,7 +85,7 @@ Options parseOptions(int argc, char **argv)
 
 class Session {
 public:
-    explicit Session(const Options &o) : timeout_(o.timeoutMs)
+    explicit Session(const Options &o) : id_(o.id), timeout_(o.timeoutMs)
     {
         const auto ports = WinMidiTransport::list();
         midi_ = std::make_unique<WinMidiTransport>(choosePort(ports.inputs, o.in, "input"),
@@ -86,10 +93,75 @@ public:
     }
 
     // For messages without an answer.
-    void send(const Bytes &message)
+    void send(const Bytes &message, Millis pause = Millis(50))
     {
         midi_->send(message);
-        std::this_thread::sleep_for(Millis(50)); // a guess
+        std::this_thread::sleep_for(pause);
+    }
+
+    // What has arrived without having been asked for, e.g. errors.
+    std::vector<Bytes> unasked()
+    {
+        std::vector<Bytes> out;
+        while (auto m = inbox_.waitPop(Millis(0)))
+            out.push_back(std::move(*m));
+        return out;
+    }
+
+    int read(int parameter)
+    {
+        int value = 0;
+        ask(p2k::parameterRequest(id_, parameter), [&](const Bytes &m) {
+            const auto p = p2k::parseParameter(m);
+            if (!p || p->id != parameter)
+                return false;
+            value = p->value;
+            return true;
+        });
+        return value;
+    }
+
+    p2k::ParameterRange range(int parameter)
+    {
+        p2k::ParameterRange range;
+        ask(p2k::rangeRequest(id_, parameter), [&](const Bytes &m) {
+            const auto found = p2k::parseRange(m);
+            if (!found || found->id != parameter)
+                return false;
+            range = *found;
+            return true;
+        });
+        return range;
+    }
+
+    // An edit must never reach a stored preset, so this checks where it would go.
+    void selectEditBuffer(int layer)
+    {
+        const auto point = [&](const char *name, int selector, int value) {
+            const int before = read(selector);
+            if (before != value)
+                send(p2k::parameterEdit(id_, selector, value));
+            const int now = before == value ? before : read(selector);
+            std::cout << name << ": was " << before << ", is " << now << "\n";
+            if (now != value)
+                throw std::runtime_error("the synth did not select the edit buffer and layer; nothing was changed");
+        };
+        point("Preset select", p2k::kPresetSelect, -1);
+        point("Layer select", p2k::kLayerSelect, layer);
+    }
+
+    p2k::PresetDump readPreset(int number, int rom, Bytes *raw = nullptr)
+    {
+        p2k::PresetReceiver receiver;
+        ask(p2k::presetRequest(id_, number, rom), [&](const Bytes &m) {
+            const auto step = receiver.feed(m);
+            if (step == p2k::PresetReceiver::Step::Ignored)
+                return false;
+            if (raw)
+                raw->insert(raw->end(), m.begin(), m.end());
+            return step == p2k::PresetReceiver::Step::Done;
+        });
+        return receiver.dump();
     }
 
     // Sends a request and passes what arrives to take() until that returns true.
@@ -129,6 +201,7 @@ public:
     }
 
 private:
+    int id_;
     Millis timeout_;
     SysexInbox inbox_; // before midi_, which uses it until it is closed
     std::unique_ptr<WinMidiTransport> midi_;
@@ -170,22 +243,12 @@ int preset(const Options &o)
         throw std::runtime_error(o.save + " exists already");
 
     Session s(o);
-    p2k::PresetReceiver receiver;
     Bytes received;
-    int messages = 0;
     const auto start = Clock::now();
-    s.ask(p2k::presetRequest(o.id, number, rom), [&](const Bytes &m) {
-        const auto step = receiver.feed(m);
-        if (step == p2k::PresetReceiver::Step::Ignored)
-            return false;
-        received.insert(received.end(), m.begin(), m.end());
-        ++messages;
-        return step == p2k::PresetReceiver::Step::Done;
-    });
+    const auto d = s.readPreset(number, rom, &received);
     const auto ms = std::chrono::duration_cast<Millis>(Clock::now() - start).count();
-    const auto &d = receiver.dump();
     std::cout << "\"" << d.name() << "\", number " << d.number << ", ROM " << d.romId << "\n"
-              << messages << " messages, " << received.size() << " bytes in " << ms << " ms\n"
+              << received.size() << " bytes in " << ms << " ms\n"
               << "Data: " << d.data.size() << " bytes, " << d.expectedSize() << " according to the counts:";
     for (const int n : d.counts)
         std::cout << " " << n;
@@ -234,39 +297,9 @@ int parameter(const Options &o, bool change)
     const int layer = parseInt("LAYER", o.args[2], 1, 4) - 1;
 
     Session s(o);
-    const auto read = [&](int wanted) {
-        int value = 0;
-        s.ask(p2k::parameterRequest(o.id, wanted), [&](const Bytes &m) {
-            const auto p = p2k::parseParameter(m);
-            if (!p || p->id != wanted)
-                return false;
-            value = p->value;
-            return true;
-        });
-        return value;
-    };
-    // An edit must never reach a stored preset, so check where it would go.
-    const auto point = [&](const char *name, int selector, int value) {
-        const int before = read(selector);
-        if (before != value)
-            s.send(p2k::parameterEdit(o.id, selector, value));
-        const int now = before == value ? before : read(selector);
-        std::cout << name << ": was " << before << ", is " << now << "\n";
-        if (now != value)
-            throw std::runtime_error("the synth did not select the edit buffer and layer; nothing was changed");
-    };
-    point("Preset select", p2k::kPresetSelect, -1);
-    point("Layer select", p2k::kLayerSelect, layer);
-
-    p2k::ParameterRange range;
-    s.ask(p2k::rangeRequest(o.id, id), [&](const Bytes &m) {
-        const auto found = p2k::parseRange(m);
-        if (!found || found->id != id)
-            return false;
-        range = *found;
-        return true;
-    });
-    const int old = read(id);
+    s.selectEditBuffer(layer);
+    const auto range = s.range(id);
+    const int old = s.read(id);
     std::cout << "Parameter " << id << ": " << old << " (" << range.min << " to " << range.max << ", default "
               << range.initial << (range.readOnly ? ", read only" : "") << ")\n";
     if (!change)
@@ -275,9 +308,96 @@ int parameter(const Options &o, bool change)
         throw std::runtime_error("the synth does not allow changing this parameter");
     const int value = parseInt("VALUE", o.args[3], range.min, range.max);
     s.send(p2k::parameterEdit(o.id, id, value));
-    const int now = read(id);
+    const int now = s.read(id);
     std::cout << "Sent " << value << ", read back " << now << "\n";
     return now == value ? 0 : 1;
+}
+
+// Loads a saved preset into the edit buffer and reads it back.
+int send(const Options &o)
+{
+    if (o.args.size() != 2)
+        throw UsageError("send needs FILE");
+    std::ifstream f(o.args[1], std::ios::binary);
+    if (!f)
+        throw std::runtime_error("cannot read " + o.args[1]);
+    const Bytes file{std::istreambuf_iterator<char>(f), {}};
+    SysexInbox messages;
+    messages.push(file);
+    p2k::PresetReceiver receiver;
+    bool complete = false;
+    while (const auto m = messages.waitPop(Millis(0)))
+        if (receiver.feed(*m) == p2k::PresetReceiver::Step::Done)
+        {
+            complete = true;
+            break;
+        }
+    if (!complete)
+        throw std::runtime_error("no complete preset found in " + o.args[1]);
+
+    const auto out = p2k::encodeForEditBuffer(o.id, receiver.dump());
+    Session s(o);
+    const auto start = Clock::now();
+    for (const auto &m : out)
+        s.send(m, Millis(o.pauseMs));
+    const auto ms = std::chrono::duration_cast<Millis>(Clock::now() - start).count();
+    std::cout << "Sent \"" << receiver.dump().name() << "\" in " << ms << " ms\n";
+    for (const auto &m : s.unasked())
+        std::cout << "The synth says: " << Session::hex(m) << "\n";
+    const auto now = s.readPreset(p2k::kEditBuffer, p2k::kUserRom);
+    const bool same = now.data == receiver.dump().data;
+    std::cout << (same ? "Read back: identical\n" : "Read back: DIFFERENT, \"" + now.name() + "\"\n");
+    return same ? 0 : 1;
+}
+
+// Sends many changes of one parameter, like a knob being turned, to find out how fast the
+// synth can take them. Puts the old value back.
+int stream(const Options &o)
+{
+    if (o.args.size() != 5)
+        throw UsageError("stream needs ID LAYER COUNT INTERVAL");
+    const int id = parseInt("ID", o.args[1], 899, 0x3FFF);
+    const int layer = parseInt("LAYER", o.args[2], 1, 4) - 1;
+    const int count = parseInt("COUNT", o.args[3], 1, 10000);
+    const Millis interval(parseInt("INTERVAL", o.args[4], 1, 1000));
+
+    Session s(o);
+    s.selectEditBuffer(layer);
+    const int old = s.read(id);
+    const auto range = s.range(id);
+    if (range.readOnly || range.max <= range.min)
+        throw std::runtime_error("this parameter cannot be changed");
+    // Up to 20 values, going up and ending next to the old one.
+    const int last = old > range.min ? old - 1 : old + 1;
+    const int values = std::min(20, last - range.min + 1);
+    const auto start = Clock::now();
+    for (int i = 1; i <= count; ++i)
+    {
+        s.send(p2k::parameterEdit(o.id, id, last - (count - i) % values), Millis(0));
+        std::this_thread::sleep_until(start + i * interval);
+    }
+    const auto sent = Clock::now();
+    const auto answers = s.unasked();
+    std::optional<int> now;
+    std::string error;
+    try
+    {
+        now = s.read(id);
+    } catch (const std::exception &e)
+    {
+        error = e.what();
+    }
+    const auto ms = [](auto d) { return std::chrono::duration_cast<Millis>(d).count(); };
+    std::cout << count << " changes in " << ms(sent - start) << " ms, last " << last << ", read back "
+              << (now ? std::to_string(*now) : error) << " after " << ms(Clock::now() - sent) << " ms, "
+              << answers.size() << " unasked messages\n";
+    for (const auto &m : answers)
+        std::cout << "  " << Session::hex(m) << "\n";
+    std::this_thread::sleep_for(Millis(500));
+    s.send(p2k::parameterEdit(o.id, id, old));
+    const bool restored = s.read(id) == old;
+    std::cout << (restored ? "Old value is back\n" : "The old value was NOT restored\n");
+    return now == last && answers.empty() && restored ? 0 : 1;
 }
 
 } // namespace
@@ -297,6 +417,10 @@ try
         return names(o);
     if (command == "value" || command == "set")
         return parameter(o, command == "set");
+    if (command == "send")
+        return send(o);
+    if (command == "stream")
+        return stream(o);
     std::cerr << kUsage;
     return 2;
 } catch (const UsageError &e)

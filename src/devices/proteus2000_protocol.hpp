@@ -1,6 +1,6 @@
 // proteus2000_protocol.hpp - SysEx messages of the E-mu Proteus 2000 family.
 // From E-mu's "Proteus Family System Exclusive Specification 2.2". Requests and their
-// replies, and changing one parameter.
+// replies, and changing the edit buffer; nothing here writes to stored presets.
 #pragma once
 
 #include <array>
@@ -203,6 +203,36 @@ struct PresetDump {
                                                           counts[Links] + counts[Layers] * layer);
     }
 };
+
+// A preset for the edit buffer, whatever its own number is: the header, then the packets.
+// The synth needs a pause after each.
+inline std::vector<Bytes> encodeForEditBuffer(int deviceId, const PresetDump &dump)
+{
+    constexpr std::size_t kPacket = 244;
+    if (dump.data.size() != dump.expectedSize())
+        throw std::invalid_argument("the preset has the wrong size");
+    const int size = static_cast<int>(dump.data.size());
+    auto header = message(deviceId, {0x10, 0x03}, {kEditBuffer, size, size >> 14});
+    header.pop_back();
+    for (const int v : dump.counts)
+    {
+        header.push_back(v & 0x7F);
+        header.push_back(v >> 7 & 0x7F);
+    }
+    header.insert(header.end(), {kUserRom, kUserRom, 0xF7});
+    std::vector<Bytes> out{std::move(header)};
+    for (std::size_t at = 0; at < dump.data.size(); at += kPacket)
+    {
+        auto m = message(deviceId, {0x10, 0x04}, {static_cast<int>(out.size())});
+        m.pop_back();
+        const auto data = std::span(dump.data).subspan(at, std::min(kPacket, dump.data.size() - at));
+        m.insert(m.end(), data.begin(), data.end());
+        m.push_back(~std::accumulate(data.begin(), data.end(), 0) & 0x7F);
+        m.push_back(0xF7);
+        out.push_back(std::move(m));
+    }
+    return out;
+}
 
 // Puts an open loop preset dump together.
 class PresetReceiver {
