@@ -12,6 +12,7 @@ struct FakeTx81z : MidiTransport {
     Yamaha4OpDriver driver;
     Patch patch;
     SysexInbox &inbox;
+    std::function<void(Bytes)> onShortMessage; // notes and the like
     bool silent = false, corrupt = false, acedOnly = false;
 
     FakeTx81z(std::shared_ptr<const DeviceDescription> d, int channel, SysexInbox &i)
@@ -20,6 +21,8 @@ struct FakeTx81z : MidiTransport {
 
     void send(std::span<const std::uint8_t> m) override
     {
+        if (m[0] != 0xF0 && onShortMessage)
+            onShortMessage(Bytes(m.begin(), m.end()));
         if (silent)
             return;
         const auto request = driver.requestEditBuffer().front();

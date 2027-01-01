@@ -9,7 +9,7 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Done: Qt-free core, TX81Z edit-buffer driver, TX81Z description (96 parameters),
   simulated round-trip test (passes; clean with -Wall -Wextra, ASan and UBSan),
   Windows command-line tool with libremidi port code, first Qt UI (reads the edit
-  buffer, live edits, undo; confirmed on the real TX81Z).
+  buffer, live edits, undo, note keyboard; confirmed on the real TX81Z).
 - Works on a real TX81Z over WIDI (2027-01-01, channel 1), all verified by
   read-back: reading the edit buffer, changing one VCED (op1.level) and one ACED
   (op1.waveform) parameter, and sending a whole voice.
@@ -46,7 +46,9 @@ fixes buffer handling when a WinMM input port is closed.
   and its libremidi implementation, shared by the tool and the UI
 - `ui/`: Qt UI. MainWindow builds the controls from the description (`page` = tab,
   `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does all
-  MIDI on its own thread. Nothing in it is specific to the TX81Z except `main.cpp`.
+  MIDI on its own thread. NoteKeyboard plays notes from the computer keyboard
+  (Renoise layout, by scan code, through an application event filter) or the mouse;
+  notes bypass PacedSender so that they are not late. Nothing in it is specific to the TX81Z except `main.cpp`.
 - `fake_tx81z.hpp`: simulated synth for the tests
 - `tx81z_cli.cpp`: command-line tool (list, params, get, set, send); Windows only
 - `test_tx81z.cpp`, `test_midi_session.cpp`, `ui/test_ui.cpp`: hardware-free tests

@@ -1,7 +1,6 @@
 #include <QApplication>
 #include <QFile>
 #include <QMessageBox>
-#include <QSettings>
 
 #include "main_window.hpp"
 #include "winmm_backend.hpp"
@@ -26,18 +25,11 @@ int main(int argc, char **argv)
 
         MainWindow window(device, [&](int channel) { return registry.create(device, channel); }, synth::winmmBackend());
         QSettings settings;
-        window.setConnection({settings.value("midi/in").toString().toStdString(),
-                              settings.value("midi/out").toString().toStdString(),
-                              settings.value("midi/channel", 0).toInt()});
-        window.restoreGeometry(settings.value("window/geometry").toByteArray());
+        window.loadSettings(settings);
         window.show();
         const int result = QApplication::exec();
 
-        const auto c = window.connection();
-        settings.setValue("midi/in", QString::fromStdString(c.in));
-        settings.setValue("midi/out", QString::fromStdString(c.out));
-        settings.setValue("midi/channel", c.channel);
-        settings.setValue("window/geometry", window.saveGeometry());
+        window.saveSettings(settings);
         return result;
     } catch (const std::exception &e)
     {

@@ -53,6 +53,24 @@ void MidiWorker::sendParameter(const Patch &patch, int index)
         timer_.start();
 }
 
+// Notes skip the sender's queue: waiting for the gap after each edit would make
+// them late while a slider moves. At three bytes they do not strain the synth.
+void MidiWorker::sendNote(int note, bool on)
+{
+    if (!transport_)
+        return;
+    const auto status = static_cast<std::uint8_t>((on ? 0x90 : 0x80) | connection_.channel);
+    const std::uint8_t velocity = on ? 100 : 64;
+    try
+    {
+        transport_->send(Bytes{status, static_cast<std::uint8_t>(note), velocity});
+    } catch (const std::exception &e)
+    {
+        disconnectPorts();
+        emit failed(QString::fromStdString(e.what()));
+    }
+}
+
 void MidiWorker::pump()
 {
     try

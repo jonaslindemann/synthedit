@@ -23,6 +23,8 @@ public:
     // Opens the ports if the connection changed, then reads the edit buffer.
     void readVoice(const Connection &connection);
     void sendParameter(const synth::Patch &patch, int index);
+    // Plays at once, ahead of queued edits. Ignored when not connected.
+    void sendNote(int note, bool on);
     // Sends what is still queued.
     void flush();
 

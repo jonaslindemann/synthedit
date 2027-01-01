@@ -3,6 +3,7 @@ qt_standard_project_setup()
 add_library(synthedit_ui STATIC
   main_window.cpp main_window.hpp
   midi_worker.cpp midi_worker.hpp
+  note_keyboard.cpp note_keyboard.hpp
   parameter_widget.cpp parameter_widget.hpp
   patch_editor.cpp patch_editor.hpp)
 target_include_directories(synthedit_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR})

@@ -58,6 +58,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     layout->addWidget(pages_, 1);
     setCentralWidget(central);
     pages_->setEnabled(false);
+    layout->addWidget(buildKeyboard());
 
     connect(&editor_, &PatchEditor::loaded, this, [this] {
         const auto &patch = *editor_.patch();
@@ -87,6 +88,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
 
 MainWindow::~MainWindow()
 {
+    keyboard_->releaseAll();
     // Let the last edits reach the synth before the port closes.
     QMetaObject::invokeMethod(worker_, [w = worker_] { w->flush(); }, Qt::BlockingQueuedConnection);
     thread_.quit();
@@ -133,6 +135,7 @@ QWidget *MainWindow::buildConnectionBar()
 QWidget *MainWindow::buildPages()
 {
     auto *tabs = new QTabWidget;
+    tabs->setObjectName("pages");
     std::map<std::string, QHBoxLayout *> pages;
     std::map<std::pair<std::string, std::string>, QFormLayout *> groups;
     for (std::size_t i = 0; i < device_->parameters.size(); ++i)
@@ -165,6 +168,51 @@ QWidget *MainWindow::buildPages()
     return tabs;
 }
 
+QWidget *MainWindow::buildKeyboard()
+{
+    auto *panel = new QWidget;
+    auto *layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(0, 0, 0, 0);
+    auto *bar = new QHBoxLayout;
+    layout->addLayout(bar);
+
+    keyboardOn_ = new QCheckBox(tr("Play notes with the &keyboard"));
+    keyboardOn_->setObjectName("keyboardOn");
+    keyboardOn_->setChecked(true);
+    bar->addWidget(keyboardOn_);
+    bar->addSpacing(16);
+    auto *label = new QLabel(tr("Oc&tave:"));
+    bar->addWidget(label);
+    octave_ = new QSpinBox;
+    octave_->setObjectName("octave");
+    octave_->setRange(0, NoteKeyboard::kMaxOctave);
+    octave_->setToolTip(tr("Also / and * on the number pad"));
+    label->setBuddy(octave_);
+    bar->addWidget(octave_);
+    bar->addStretch(1);
+
+    keyboard_ = new NoteKeyboard;
+    keyboard_->setObjectName("keyboard");
+    keyboard_->setEnabled(false); // until a voice has been read
+    layout->addWidget(keyboard_);
+
+    octave_->setValue(keyboard_->octave());
+    connect(octave_, &QSpinBox::valueChanged, keyboard_, &NoteKeyboard::setOctave);
+    connect(keyboard_, &NoteKeyboard::octaveChanged, octave_, &QSpinBox::setValue);
+    connect(keyboardOn_, &QCheckBox::toggled, this, [this, label](bool on) {
+        keyboard_->setPlaying(on);
+        for (QWidget *w :
+             {static_cast<QWidget *>(keyboard_), static_cast<QWidget *>(octave_), static_cast<QWidget *>(label)})
+            w->setVisible(on);
+    });
+    const auto play = [this](int note, bool on) {
+        QMetaObject::invokeMethod(worker_, [w = worker_, note, on] { w->sendNote(note, on); });
+    };
+    connect(keyboard_, &NoteKeyboard::noteOn, this, [play](int note) { play(note, true); });
+    connect(keyboard_, &NoteKeyboard::noteOff, this, [play](int note) { play(note, false); });
+    return panel;
+}
+
 void MainWindow::refreshPorts()
 {
     const auto names = backend_.list();
@@ -186,12 +234,25 @@ Connection MainWindow::connection() const
     return {in_->currentText().toStdString(), out_->currentText().toStdString(), channel_->value() - 1};
 }
 
-void MainWindow::setConnection(const Connection &c)
+void MainWindow::loadSettings(const QSettings &settings)
 {
-    for (const auto &[box, name] : {std::pair{in_, c.in}, std::pair{out_, c.out}})
-        if (const int i = box->findText(QString::fromStdString(name)); i >= 0)
+    for (const auto &[box, key] : {std::pair{in_, "midi/in"}, std::pair{out_, "midi/out"}})
+        if (const int i = box->findText(settings.value(key).toString()); i >= 0)
             box->setCurrentIndex(i);
-    channel_->setValue(c.channel + 1);
+    channel_->setValue(settings.value("midi/channel", 0).toInt() + 1);
+    octave_->setValue(settings.value("keyboard/octave", octave_->value()).toInt());
+    keyboardOn_->setChecked(settings.value("keyboard/on", true).toBool());
+    restoreGeometry(settings.value("window/geometry").toByteArray());
+}
+
+void MainWindow::saveSettings(QSettings &settings) const
+{
+    settings.setValue("midi/in", in_->currentText());
+    settings.setValue("midi/out", out_->currentText());
+    settings.setValue("midi/channel", channel_->value() - 1);
+    settings.setValue("keyboard/octave", octave_->value());
+    settings.setValue("keyboard/on", keyboardOn_->isChecked());
+    settings.setValue("window/geometry", saveGeometry());
 }
 
 void MainWindow::readVoice()
@@ -212,6 +273,7 @@ void MainWindow::setReading(bool reading)
 {
     read_->setEnabled(!reading);
     pages_->setEnabled(!reading);
+    keyboard_->setEnabled(!reading); // also stops held notes
     menuBar()->setEnabled(!reading);
 }
 
@@ -220,6 +282,7 @@ void MainWindow::showFailure(const QString &message)
     editor_.undoStack().clear();
     setReading(false);
     pages_->setEnabled(false);
+    keyboard_->setEnabled(false);
     name_->setText(tr("No voice loaded"));
     message_->setText(message);
 }
