@@ -6,11 +6,14 @@ foreach(name tx81z midi_session)
   add_test(NAME ${name} COMMAND test_${name} ${device})
 endforeach()
 
-foreach(name lcxl3 proteus2000)
-  add_executable(test_${name} test_${name}.cpp)
-  target_link_libraries(test_${name} PRIVATE synthcore)
-  add_test(NAME ${name} COMMAND test_${name})
-endforeach()
+add_executable(test_lcxl3 test_lcxl3.cpp)
+target_link_libraries(test_lcxl3 PRIVATE synthcore)
+add_test(NAME lcxl3 COMMAND test_lcxl3)
+
+add_executable(test_proteus2000 test_proteus2000.cpp)
+target_link_libraries(test_proteus2000 PRIVATE synthcore)
+add_test(NAME proteus2000 COMMAND test_proteus2000
+  ${PROJECT_SOURCE_DIR}/src/devices/proteus2000.json ${CMAKE_CURRENT_SOURCE_DIR}/data/proteus2000_ranges.txt)
 
 if(Qt6_FOUND)
   qt_standard_project_setup()

@@ -13,7 +13,7 @@ int ParameterWidget::newGesture()
 }
 
 ParameterWidget::ParameterWidget(const synth::ParameterDef &def, Style style, QWidget *parent)
-    : QWidget(parent), min_(def.min), displayOffset_(def.displayOffset)
+    : QWidget(parent), def_(def), displayOffset_(def.displayOffset)
 {
     setObjectName(QString::fromStdString(def.id));
     const bool above = style == Style::KnobAboveNumber, knob = above || style == Style::KnobAndNumber;
@@ -26,7 +26,10 @@ ParameterWidget::ParameterWidget(const synth::ParameterDef &def, Style style, QW
         combo_ = new QComboBox;
         for (const auto &label : def.labels)
             combo_->addItem(QString::fromStdString(label));
-        connect(combo_, &QComboBox::currentIndexChanged, this, [this](int i) { emit edited(min_ + i, 0); });
+        connect(combo_, &QComboBox::currentIndexChanged, this, [this](int i) {
+            if (i >= 0)
+                emit edited(def_.valueOfLabel(static_cast<std::size_t>(i)), 0);
+        });
         layout->addWidget(combo_);
     }
     else
@@ -84,7 +87,8 @@ void ParameterWidget::setValue(int raw)
     if (combo_)
     {
         const QSignalBlocker block(combo_);
-        combo_->setCurrentIndex(raw - min_ < combo_->count() ? raw - min_ : -1);
+        const auto i = def_.labelOf(raw);
+        combo_->setCurrentIndex(i ? static_cast<int>(*i) : -1);
         return;
     }
     const QSignalBlocker blockSlider(slider_), blockSpin(spin_); // no slider: does nothing

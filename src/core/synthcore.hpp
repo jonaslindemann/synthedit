@@ -29,8 +29,9 @@ using Millis = std::chrono::milliseconds;
 
 // How a value is laid out in consecutive SysEx data bytes.
 enum class Encoding {
-    U7,     // 7 bits per byte, most significant first
-    Nibbles // 4 bits per byte, most significant first (Roland wave numbers etc.)
+    U7,      // 7 bits per byte, most significant first
+    Nibbles, // 4 bits per byte, most significant first (Roland wave numbers etc.)
+    S14      // 2 bytes of 7 bits, least significant first, signed (E-mu)
 };
 
 struct ParameterDef {
@@ -44,14 +45,43 @@ struct ParameterDef {
     Encoding encoding = Encoding::U7;
     int min = 0;
     int max = 127;
-    int displayOffset = 0;           // shown value = raw + displayOffset
-    std::vector<std::string> labels; // enum names, indexed by raw - min
+    int displayOffset = 0;            // shown value = raw + displayOffset
+    int number = 0;                   // the synth's own number for it, if it has one
+    std::vector<std::string> labels;  // a choice: the names of all its values
+    std::vector<int> values;          // the raw value of each label; empty: min, min + 1...
+    std::map<int, std::string> names; // not a choice, but these values have names
+
+    int valueOfLabel(std::size_t i) const
+    {
+        return values.empty() ? min + static_cast<int>(i) : values[i];
+    }
+
+    std::optional<std::size_t> labelOf(int raw) const
+    {
+        if (!values.empty())
+        {
+            const auto it = std::find(values.begin(), values.end(), raw);
+            if (it == values.end())
+                return std::nullopt;
+            return static_cast<std::size_t>(it - values.begin());
+        }
+        if (raw < min || static_cast<std::size_t>(raw - min) >= labels.size())
+            return std::nullopt;
+        return static_cast<std::size_t>(raw - min);
+    }
+
+    // Is it a value the synth's own editor could produce?
+    bool accepts(int raw) const
+    {
+        return raw >= min && raw <= max && (values.empty() || labelOf(raw));
+    }
 
     std::string display(int raw) const
     {
-        const auto i = static_cast<std::size_t>(raw - min);
-        if (raw >= min && i < labels.size())
-            return labels[i];
+        if (const auto i = labelOf(raw))
+            return labels[*i];
+        if (const auto it = names.find(raw); it != names.end())
+            return it->second;
         return std::to_string(raw + displayOffset);
     }
 };
@@ -104,21 +134,21 @@ public:
         const auto &n = j.at("patchName");
         d.patchName = {n.at("block"), n.at("offset"), n.at("length")};
 
-        for (const auto &p : j.at("parameters"))
-            d.add(parseParameter(p));
+        for (const auto &p : expand(j.at("parameters")))
+            d.add(parseParameter(p, j));
 
         // A template describes one operator/tone; instances place it repeatedly.
         for (const auto &t : j.value("templates", nlohmann::json::array()))
             for (const auto &inst : t.at("instances"))
-                for (const auto &p : t.at("parameters"))
+                for (const auto &p : expand(t.at("parameters")))
                 {
-                    auto def = parseParameter(p);
+                    auto def = parseParameter(p, j);
                     const auto skip = inst.value("exclude", std::vector<std::string>{});
                     if (std::find(skip.begin(), skip.end(), def.id) != skip.end())
                         continue;
                     def.id = inst.at("id").get<std::string>() + "." + def.id;
-                    def.group = inst.at("group");
-                    def.page = t.value("page", def.page);
+                    def.group = inst.value("group", def.group);
+                    def.page = inst.value("page", t.value("page", def.page));
                     def.offset += inst.at("base").at(def.block).get<std::size_t>();
                     d.add(std::move(def));
                 }
@@ -147,7 +177,9 @@ private:
     void validate() const
     {
         for (const auto &p : parameters)
-            if (p.size < 1 || p.size > 4 || p.min > p.max || p.offset + p.size > blockSize(p.block))
+            if (p.size < 1 || p.size > 4 || p.min > p.max || p.offset + p.size > blockSize(p.block) ||
+                (p.encoding == Encoding::S14 && p.size != 2) ||
+                (!p.values.empty() && p.values.size() != p.labels.size()))
                 throw std::runtime_error("invalid parameter: " + p.id);
         for (const auto &b : banks)
             if (!b.voices.empty() && static_cast<int>(b.voices.size()) != b.size)
@@ -156,8 +188,50 @@ private:
             throw std::runtime_error("invalid patch name field");
     }
 
-    static ParameterDef parseParameter(const nlohmann::json &j)
+    // {"repeat": 24, "offsetStep": 6, "numberStep": 3, "first": 0, "parameters": [...]} stands for
+    // its parameters 24 times, with {n} in their texts replaced by 0, 1, ...
+    static std::vector<nlohmann::json> expand(const nlohmann::json &list)
     {
+        std::vector<nlohmann::json> out;
+        for (const auto &entry : list)
+        {
+            if (!entry.contains("repeat"))
+            {
+                out.push_back(entry);
+                continue;
+            }
+            const int count = entry.at("repeat"), first = entry.value("first", 1);
+            for (int i = 0; i < count; ++i)
+                for (auto p : entry.at("parameters"))
+                {
+                    for (const char *key : {"id", "name", "group"})
+                        if (p.contains(key))
+                        {
+                            auto text = p[key].get<std::string>();
+                            if (const auto at = text.find("{n}"); at != std::string::npos)
+                                p[key] = text.replace(at, 3, std::to_string(first + i));
+                        }
+                    p["offset"] = p.at("offset").get<int>() + i * entry.at("offsetStep").get<int>();
+                    if (p.contains("number"))
+                        p["number"] = p["number"].get<int>() + i * entry.value("numberStep", 0);
+                    out.push_back(std::move(p));
+                }
+        }
+        return out;
+    }
+
+    // Labels and names can be given in place or as the name of an entry in "tables", which
+    // has "labels" and either "first" (the raw value of the first one) or "values".
+    static ParameterDef parseParameter(const nlohmann::json &j, const nlohmann::json &device)
+    {
+        const auto table = [&](const char *key) -> nlohmann::json {
+            const auto it = j.find(key);
+            if (it == j.end())
+                return nullptr;
+            if (it->is_string())
+                return device.at("tables").at(it->get<std::string>());
+            return {{"labels", *it}};
+        };
         ParameterDef p;
         p.id = j.at("id");
         p.name = j.at("name");
@@ -165,15 +239,35 @@ private:
         p.page = j.value("page", "Voice");
         p.block = j.at("block");
         p.offset = j.at("offset");
-        p.size = j.value("size", std::size_t{1});
-        const auto enc = j.value("encoding", std::string("u7"));
-        if (enc == "nibbles")
+        p.number = j.value("number", 0);
+        const auto enc = j.value("encoding", device.value("encoding", std::string("u7")));
+        p.size = j.value("size", std::size_t{enc == "s14" ? 2u : 1u});
+        if (enc == "s14")
+            p.encoding = Encoding::S14;
+        else if (enc == "nibbles")
             p.encoding = Encoding::Nibbles;
         else if (enc != "u7")
             throw std::runtime_error("bad encoding: " + enc);
         p.min = j.value("min", 0);
-        p.labels = j.value("labels", std::vector<std::string>{});
-        p.max = p.labels.empty() ? j.at("max").get<int>() : p.min + static_cast<int>(p.labels.size()) - 1;
+        if (const auto t = table("labels"); !t.is_null())
+        {
+            p.labels = t.at("labels").get<std::vector<std::string>>();
+            p.values = t.value("values", std::vector<int>{});
+            p.min = t.value("first", p.min);
+        }
+        if (!p.values.empty())
+        {
+            p.min = *std::min_element(p.values.begin(), p.values.end());
+            p.max = *std::max_element(p.values.begin(), p.values.end());
+        }
+        else
+            p.max = p.labels.empty() ? j.at("max").get<int>() : p.min + static_cast<int>(p.labels.size()) - 1;
+        if (const auto t = table("names"); !t.is_null())
+        {
+            int raw = t.value("first", p.min);
+            for (const auto &name : t.at("labels"))
+                p.names.emplace(raw++, name.get<std::string>());
+        }
         p.displayOffset = j.value("displayOffset", 0);
         return p;
     }
@@ -211,6 +305,11 @@ public:
     int get(const ParameterDef &p) const
     {
         const auto &b = data_.at(p.block);
+        if (p.encoding == Encoding::S14)
+        {
+            const int v = b[p.offset] | b[p.offset + 1] << 7;
+            return v < 0x2000 ? v : v - 0x4000;
+        }
         const int bits = p.encoding == Encoding::U7 ? 7 : 4;
         int v = 0;
         for (std::size_t i = 0; i < p.size; ++i)
@@ -220,7 +319,7 @@ public:
 
     void set(const ParameterDef &p, int v)
     {
-        if (v < p.min || v > p.max)
+        if (!p.accepts(v))
             throw std::out_of_range(p.id);
         restore(p, v);
     }
@@ -230,6 +329,12 @@ public:
     void restore(const ParameterDef &p, int v)
     {
         auto &b = data_.at(p.block);
+        if (p.encoding == Encoding::S14)
+        {
+            b[p.offset] = v & 0x7F;
+            b[p.offset + 1] = v >> 7 & 0x7F;
+            return;
+        }
         const int bits = p.encoding == Encoding::U7 ? 7 : 4;
         for (std::size_t i = p.size; i-- > 0; v >>= bits)
             b[p.offset + i] = static_cast<std::uint8_t>(v & ((1 << bits) - 1));
@@ -283,10 +388,8 @@ inline std::string printable(std::string s)
 inline std::size_t countOutOfRange(const Patch &patch)
 {
     const auto &all = patch.device().parameters;
-    return static_cast<std::size_t>(std::count_if(all.begin(), all.end(), [&](const ParameterDef &p) {
-        const int v = patch.get(p);
-        return v < p.min || v > p.max;
-    }));
+    return static_cast<std::size_t>(
+        std::count_if(all.begin(), all.end(), [&](const ParameterDef &p) { return !p.accepts(patch.get(p)); }));
 }
 
 // --------------------------------------------------------------------- Driver

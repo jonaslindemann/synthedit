@@ -1,7 +1,12 @@
-// Checks the Proteus 2000 messages against E-mu's specification, without a synth.
+// Checks the Proteus 2000 messages against E-mu's specification, and the description against
+// what a real synth reported, without a synth.
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <set>
+#include <sstream>
 
+#include "core/midi_session.hpp"
 #include "devices/proteus2000_protocol.hpp"
 
 using namespace synth;
@@ -39,10 +44,99 @@ Bytes packet(int number, std::span<const std::uint8_t> data)
     return m;
 }
 
+// Where the synth puts a parameter in a preset dump: seen on the real one, by comparing all
+// values of a layer with its dump.
+std::size_t offsetOf(int number, int layer)
+{
+    struct Section {
+        int first, count, word;
+    };
+    for (const auto &s : {Section{915, 52, 0}, {1025, 19, 52}, {1153, 16, 71}, {1281, 20, 87}})
+        if (number >= s.first && number < s.first + s.count)
+            return 16 + 2 * static_cast<std::size_t>(s.word + number - s.first);
+    for (const auto &s : {Section{1409, 31, 0}, {1537, 3, 31}, {1665, 10, 34}, {1793, 42, 44}, {1921, 72, 86}})
+        if (number >= s.first && number < s.first + s.count)
+            return 16 + 2 * static_cast<std::size_t>(107 + 158 * (layer - 1) + s.word + number - s.first);
+    return 0;
+}
+
+void testDescription(const char *json, const char *ranges)
+{
+    std::ifstream in(json);
+    const auto device =
+        std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(in)));
+
+    std::map<int, std::pair<int, int>> reported;
+    std::ifstream file(ranges);
+    for (std::string line; std::getline(file, line);)
+    {
+        int id = 0, min = 0, max = 0;
+        if (std::istringstream(line) >> id >> min >> max)
+            reported[id] = {min, max};
+    }
+    CHECK(reported.size() == 107 + 158);
+
+    // Lists with gaps: the synth only gives their limits. The others depend on the installed
+    // ROMs or, for the delay of effect B, on the algorithm.
+    const auto differs = [](int number) {
+        return number == 928 || number == 1027 || number == 1281 || number == 1290 || number == 1409 || number == 1163;
+    };
+    std::set<std::size_t> used;
+    for (const auto &p : device->parameters)
+    {
+        const int layer = p.id.starts_with("layer") ? p.id[5] - '0' : 0;
+        CHECK(p.size == 2 && p.number > 0 && p.offset == offsetOf(p.number, layer));
+        CHECK((layer > 0) == (p.number >= 1409));
+        CHECK(used.insert(p.offset).second);
+        const auto [min, max] = reported.at(p.number);
+        if (!p.values.empty())
+        {
+            CHECK(p.min >= min && p.max <= max);
+        }
+        else if (!differs(p.number) && (p.min != min || p.max != max))
+        {
+            std::printf("FAIL %s: %d to %d, reported %d to %d\n", p.id.c_str(), p.min, p.max, min, max);
+            std::exit(1);
+        }
+        CHECK(std::set(p.labels.begin(), p.labels.end()).size() == p.labels.size());
+        CHECK(std::set(p.values.begin(), p.values.end()).size() == p.values.size());
+    }
+    CHECK(used.size() == 107 + 4 * 158); // the whole preset but the name
+
+    Patch patch(device);
+    const auto &volume = device->parameter("layer3.volume");
+    patch.set(volume, -96);
+    CHECK(patch.get(volume) == -96 && patch.block("preset")[volume.offset] == 0x20);
+    CHECK(patch.block("preset")[volume.offset + 1] == 0x7F);
+    CHECK(device->parameter("layer4.cord23.amount").offset == 1492);
+    CHECK(device->parameter("layer2.cord5.source").group == "Cord 5");
+
+    const auto &filter = device->parameter("layer1.filter.type");
+    CHECK(filter.labels.size() == 51 && filter.display(127) == "Off" && filter.display(163) == "KlangKling 12 SFX");
+    CHECK(filter.display(3) == "3" && !filter.accepts(3) && filter.accepts(0));
+    CHECK(parseDisplayValue(filter, "off") == 127);
+    const auto &rate = device->parameter("layer1.lfo1.rate");
+    CHECK(rate.display(-25) == "8/1" && rate.display(-1) == "1/32" && rate.display(0) == "0");
+    CHECK(parseDisplayValue(rate, "1/4") == -10 && parseDisplayValue(rate, "64") == 64);
+    CHECK(device->parameter("layer1.keyHigh").display(127) == "G8");
+    bool refused = false;
+    try
+    {
+        patch.set(filter, 3);
+    } catch (const std::out_of_range &)
+    {
+        refused = true;
+    }
+    CHECK(refused);
+}
+
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+    CHECK(argc == 3);
+    testDescription(argv[1], argv[2]);
+
     CHECK((identityRequest(18) == Bytes{0xF0, 0x7E, 18, 6, 1, 0xF7}));
     CHECK((configurationRequest(18) == Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 0x0A, 0xF7}));
     CHECK((presetRequest(18, kEditBuffer, 0) == Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 0x11, 4, 0x7F, 0x7F, 0, 0, 0xF7}));

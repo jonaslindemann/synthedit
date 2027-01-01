@@ -16,10 +16,12 @@ constexpr const char *kUsage = R"(Usage:
   p2k_cli info [options]                    firmware version and sound ROMs
   p2k_cli preset [options]                  read the current preset, print its name
   p2k_cli preset N ROM [options]            read a stored preset; ROM 0 is user memory
+  p2k_cli show FILE...                      print a saved preset; of several, only what is odd
   p2k_cli names TYPE ROM FIRST COUNT [options]
                                             TYPE: preset, instrument, arp, setup, demo, riff
   p2k_cli value ID [options]                read one parameter that belongs to no layer
   p2k_cli value ID LAYER [options]          read one parameter of the current preset
+  p2k_cli table FIRST LAST LAYER [options]  ID, value, minimum, maximum and default of many
   p2k_cli set ID LAYER VALUE [options]      change it, then read it back
                                             ID: see E-mu's specification, LAYER: 1-4
   p2k_cli stream ID LAYER COUNT INTERVAL    many changes, one every INTERVAL ms, then the old value
@@ -327,39 +329,63 @@ int parameter(const Options &o, bool change)
     return now == value ? 0 : 1;
 }
 
+p2k::PresetDump loadPreset(const std::string &path)
+{
+    std::ifstream f(path, std::ios::binary);
+    if (!f)
+        throw std::runtime_error("cannot read " + path);
+    const Bytes file{std::istreambuf_iterator<char>(f), {}};
+    SysexInbox messages;
+    messages.push(file);
+    p2k::PresetReceiver receiver;
+    while (const auto m = messages.waitPop(Millis(0)))
+        if (receiver.feed(*m) == p2k::PresetReceiver::Step::Done)
+            return receiver.dump();
+    throw std::runtime_error("no complete preset found in " + path);
+}
+
+// Prints the parameters of saved presets; with several files only what is not understood.
+int show(const Options &o)
+{
+    if (o.args.size() < 2)
+        throw UsageError("show needs FILE");
+    std::ifstream in(P2K_JSON);
+    const auto device =
+        std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(in)));
+    for (std::size_t i = 1; i < o.args.size(); ++i)
+    {
+        Patch patch(device);
+        patch.setBlock("preset", loadPreset(o.args[i]).data);
+        std::cout << printable(patch.name()) << "\n";
+        for (const auto &p : device->parameters)
+        {
+            const int value = patch.get(p);
+            if (!p.accepts(value))
+                std::cout << "  " << p.id << " = " << value << "  (unexpected)\n";
+            else if (o.args.size() == 2)
+                std::cout << "  " << p.id << " = " << p.display(value) << "\n";
+        }
+    }
+    return 0;
+}
+
 // Loads a saved preset into the edit buffer and reads it back.
 int send(const Options &o)
 {
     if (o.args.size() != 2)
         throw UsageError("send needs FILE");
-    std::ifstream f(o.args[1], std::ios::binary);
-    if (!f)
-        throw std::runtime_error("cannot read " + o.args[1]);
-    const Bytes file{std::istreambuf_iterator<char>(f), {}};
-    SysexInbox messages;
-    messages.push(file);
-    p2k::PresetReceiver receiver;
-    bool complete = false;
-    while (const auto m = messages.waitPop(Millis(0)))
-        if (receiver.feed(*m) == p2k::PresetReceiver::Step::Done)
-        {
-            complete = true;
-            break;
-        }
-    if (!complete)
-        throw std::runtime_error("no complete preset found in " + o.args[1]);
-
-    const auto out = p2k::encodeForEditBuffer(o.id, receiver.dump());
+    const auto preset = loadPreset(o.args[1]);
+    const auto out = p2k::encodeForEditBuffer(o.id, preset);
     Session s(o);
     const auto start = Clock::now();
     for (const auto &m : out)
         s.send(m, Millis(o.pauseMs));
     const auto ms = std::chrono::duration_cast<Millis>(Clock::now() - start).count();
-    std::cout << "Sent \"" << receiver.dump().name() << "\" in " << ms << " ms\n";
+    std::cout << "Sent \"" << preset.name() << "\" in " << ms << " ms\n";
     for (const auto &m : s.unasked())
         std::cout << "The synth says: " << Session::hex(m) << "\n";
     const auto now = s.readPreset(p2k::kEditBuffer, p2k::kUserRom);
-    const bool same = now.data == receiver.dump().data;
+    const bool same = now.data == preset.data;
     std::cout << (same ? "Read back: identical\n" : "Read back: DIFFERENT, \"" + now.name() + "\"\n");
     return same ? 0 : 1;
 }
@@ -412,6 +438,30 @@ int stream(const Options &o)
     const bool restored = s.read(id) == old;
     std::cout << (restored ? "Old value is back\n" : "The old value was NOT restored\n");
     return now == last && answers.empty() && restored ? 0 : 1;
+}
+
+// What the synth says about its parameters, one line each.
+int table(const Options &o)
+{
+    if (o.args.size() != 4)
+        throw UsageError("table needs FIRST LAST LAYER");
+    const int first = parseInt("FIRST", o.args[1], 1, 0x3FFF);
+    const int last = parseInt("LAST", o.args[2], first, 0x3FFF);
+    const int layer = parseInt("LAYER", o.args[3], 1, 4) - 1;
+
+    Session s(o);
+    s.selectEditBuffer(layer);
+    for (int id = first; id <= last; ++id)
+        try
+        {
+            const auto r = s.range(id);
+            std::cout << id << " " << s.read(id) << " " << r.min << " " << r.max << " " << r.initial
+                      << (r.readOnly ? " read only" : "") << "\n";
+        } catch (const std::exception &e)
+        {
+            std::cout << id << " error: " << e.what() << "\n";
+        }
+    return 0;
 }
 
 // Edisyn says that single changes are not heard after a whole preset was sent. Finds out
@@ -528,6 +578,10 @@ try
         return parameter(o, command == "set");
     if (command == "listen")
         return listen(o);
+    if (command == "table")
+        return table(o);
+    if (command == "show")
+        return show(o);
     if (command == "send")
         return send(o);
     if (command == "stream")

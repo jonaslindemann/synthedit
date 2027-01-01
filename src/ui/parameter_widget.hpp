@@ -34,7 +34,8 @@ protected:
     bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
-    int min_, displayOffset_;
+    synth::ParameterDef def_;
+    int displayOffset_;
     int gesture_ = 0;
     QComboBox *combo_ = nullptr;
     QAbstractSlider *slider_ = nullptr; // or a knob

@@ -330,11 +330,14 @@ inline int parseDisplayValue(const ParameterDef &p, std::string_view text)
         for (std::size_t i = 0; i < p.labels.size(); ++i)
         {
             if (lower(p.labels[i]) == lower(text))
-                return p.min + static_cast<int>(i);
+                return p.valueOfLabel(i);
             choices += (i ? ", " : "") + p.labels[i];
         }
         throw std::invalid_argument(p.id + " must be one of: " + choices);
     }
+    for (const auto &[raw, name] : p.names)
+        if (p.accepts(raw) && lower(name) == lower(text))
+            return raw;
     int shown = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), shown);
     if (ec != std::errc{} || end != text.data() + text.size() || shown < p.min + p.displayOffset ||

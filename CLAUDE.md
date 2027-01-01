@@ -38,7 +38,7 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Launch Control XL 3 as a controller: works with the real one and the real TX81Z.
 - Proteus 2000: `p2k_cli` reads identity, ROMs, presets and names from the real synth (over
   WIDI), changes single parameters of the edit buffer (layer 1's volume) and sends whole
-  presets to it, verified by read-back and by ear. There is no driver yet.
+  presets to it, verified by read-back and by ear. The description (739 parameters) is done; there is no driver yet.
 - Missing: TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
@@ -77,13 +77,15 @@ depend only on `core`.
   - `tx81z.json`: parameters, banks and preset names (all 128 as read
     from the real synth; the manual misspells some); operators use a template with instances
   - `proteus2000_protocol.hpp`: requests to a Proteus 2000 and its replies; not a SynthDriver yet
+  - `proteus2000.json`: a preset as one block of 1494 bytes, the order of the dump. `number` is
+    the synth's parameter id. Lists with gaps are in `tables`, patchcords use `repeat`
   - `yamaha4op_fm.hpp`: algorithms, frequencies and waveforms, for drawing and display
 - `src/controllers/launch_control_xl3.hpp`: messages of the MIDI controller, no synth or Qt
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
   (input) and WinMM directly (output)
 - `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, write, set,
-  send) and `p2k_cli` (list, info, preset, names, value, set, stream, listen,
-  send; never changes stored presets);
+  send) and `p2k_cli` (list, info, preset, names, value, table, set, stream,
+  listen, show, send; never changes stored presets);
   Windows only
 - `src/ui/`: Qt UI. MainWindow builds the controls from the description (`page` =
   tab, `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does
@@ -205,13 +207,22 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
 - The edit buffer is preset 16383 of ROM 0 (E, reading confirmed). User memory is ROM 0.
 - There is no bank dump: one preset at a time, 1607 bytes in 8 messages, 0.93 s open loop. A
   name takes about 0.1 s.
-- Data: name (16 bytes), then 52 common, 19 reserved (arpeggiator (E)), 16 effects, 20 links and
+- Data: name (16 bytes), then 52 common, 19 reserved (arpeggiator), 16 effects, 20 links and
   4 layers of 31 general, 3 filter, 10 LFO, 42 envelope and 72 patchcord values, in the order
-  of the parameter ids. The header states the counts. The last envelope value is junk (E).
+  of the parameter ids. The header states the counts. Checked by comparing every parameter of
+  layer 1 and the common part with the dump; Edisyn's "junk" value is parameter 1834.
+- `tests/data/proteus2000_ranges.txt` has the ranges the synth reported (`p2k_cli table`); the
+  description must agree. Not usable: the maximum -1 of ROM objects (instrument, riff...), and
+  effect B's delay, which was 0 to 0 with the algorithm in use; -12 to 127 is from Edisyn.
+- 50 presets from ROM and user memory have no value that the description does not know.
+- Not confirmed on the display: the order of the keyboard tunings (the specification and Edisyn
+  disagree; the former is used), parameter 1832 (not in the specification, taken for the volume
+  envelope's repeat) and that cords are numbered from 0. LFO, glide and filter frequencies are
+  shown as raw numbers; the specification has formulas for glide and filter.
 - Edits go to the preset that parameter 897 selects (-1: edit buffer) and the layer in 898 (0-3).
   Read 897 back before editing, so that a stored preset is never changed by mistake.
-- The synth reports each parameter's range and default (command 04). Use that to check the
-  specification's ranges, some of which are wrong (E).
+- The synth reports each parameter's range and default (command 04). Several ranges in the
+  specification are wrong.
 - Single edits arrive without errors every 5 ms for 2 s and every 10 ms for 20 s (volume only).
   Edisyn reports "Sysex too fast" for long streams; not seen here.
 - A whole preset can be sent to the edit buffer and is heard; WinMidiOutput spreads it over
