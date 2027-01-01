@@ -1,6 +1,7 @@
 // Command-line tool for checking the TX81Z driver against real hardware.
 #include <fstream>
 #include <iostream>
+#include <iterator>
 
 #include <libremidi/configurations.hpp>
 #include <libremidi/libremidi.hpp>
@@ -17,6 +18,7 @@ constexpr const char *kUsage = R"(Usage:
   tx81z_cli params                      list parameter ids and ranges
   tx81z_cli get [options]               read the current voice, print its name
   tx81z_cli set PARAM VALUE [options]   change one parameter, then read it back
+  tx81z_cli send FILE [options]         load a saved voice, then read it back
 
 Options:
   --port P       port for both directions: a number or part of the name
@@ -26,8 +28,9 @@ Options:
   --timeout MS   how long to wait for a dump (default 3000)
   --all          get: also print every parameter
   --save FILE    get: write the received SysEx to FILE
+                 send: first save the voice that is about to be replaced
 
-set changes the edit buffer only; stored voices are not touched.
+set and send change the edit buffer only; stored voices are not touched.
 )";
 
 struct UsageError : std::runtime_error {
@@ -204,6 +207,35 @@ int listParameters(const DeviceDescription &device)
     return 0;
 }
 
+// The file may have been saved from a synth on another channel, so decode it with
+// the channel it was recorded on.
+Patch loadVoice(const std::shared_ptr<const DeviceDescription> &device, const std::string &path)
+{
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        throw std::runtime_error("cannot open " + path);
+    const Bytes data{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const int channel = data.size() > 2 ? data[2] & 0x0F : 0;
+    try
+    {
+        return decodeDump(Yamaha4OpDriver(device, channel), data);
+    } catch (const std::runtime_error &e)
+    {
+        throw std::runtime_error(path + ": " + e.what());
+    }
+}
+
+void saveDump(const std::vector<Bytes> &dump, const std::string &path)
+{
+    std::ofstream file(path, std::ios::binary);
+    for (const auto &m : dump)
+        file.write(reinterpret_cast<const char *>(m.data()), static_cast<std::streamsize>(m.size()));
+    file.close();
+    if (!file)
+        throw std::runtime_error("cannot write " + path);
+    std::cout << "Saved " << path << "\n";
+}
+
 void explainFailure(const FetchResult &r, const Options &o)
 {
     std::cerr << "No voice received: " << r.error << "\n";
@@ -226,11 +258,14 @@ try
 {
     const auto o = parseOptions(argc, argv);
     const std::string command = o.args.empty() ? "" : o.args[0];
-    const std::size_t expected = command == "set" ? 3 : 1;
-    if ((command != "list" && command != "params" && command != "get" && command != "set") || o.args.size() != expected)
+    const std::map<std::string, std::size_t> commands{{"list", 1}, {"params", 1}, {"get", 1}, {"set", 3}, {"send", 2}};
+    const auto known = commands.find(command);
+    if (known == commands.end() || o.args.size() != known->second)
         throw UsageError(command.empty() ? "no command given" : "bad command or arguments");
-    if (command != "get" && (o.all || !o.save.empty()))
-        throw UsageError("--all and --save only work with get");
+    if (o.all && command != "get")
+        throw UsageError("--all only works with get");
+    if (!o.save.empty() && command != "get" && command != "send")
+        throw UsageError("--save only works with get and send");
     if (command == "list")
         return listPorts();
 
@@ -242,7 +277,7 @@ try
     if (command == "params")
         return listParameters(*device);
 
-    // Validate the edit before touching any MIDI port.
+    // Validate the edit or file before touching any MIDI port.
     const ParameterDef *param = nullptr;
     int value = 0;
     if (command == "set")
@@ -254,6 +289,9 @@ try
             throw UsageError("unknown parameter: " + o.args[1] + " (see tx81z_cli params)");
         value = parseDisplayValue(*param, o.args[2]);
     }
+    std::optional<Patch> loaded;
+    if (command == "send")
+        loaded = loadVoice(device, o.args[1]);
 
     const Yamaha4OpDriver driver(device, o.channel - 1);
     SysexInbox inbox;
@@ -269,34 +307,34 @@ try
     }
     std::cout << "Voice: " << before.patch->name() << "\n";
 
+    if (o.all)
+        for (const auto &p : device->parameters)
+            std::cout << "  " << p.id << " = " << p.display(before.patch->get(p)) << "\n";
+    if (!o.save.empty())
+        saveDump(before.dump, o.save);
     if (command == "get")
-    {
-        if (o.all)
-            for (const auto &p : device->parameters)
-                std::cout << "  " << p.id << " = " << p.display(before.patch->get(p)) << "\n";
-        if (!o.save.empty())
-        {
-            std::ofstream file(o.save, std::ios::binary);
-            for (const auto &m : before.dump)
-                file.write(reinterpret_cast<const char *>(m.data()), static_cast<std::streamsize>(m.size()));
-            file.close();
-            if (!file)
-                throw std::runtime_error("cannot write " + o.save);
-            std::cout << "Saved " << o.save << "\n";
-        }
         return 0;
-    }
 
     auto wanted = *before.patch;
-    wanted.set(*param, value);
-    std::cout << param->id << ": " << param->display(before.patch->get(*param)) << " -> " << param->display(value)
-              << "\n";
-    sender.enqueue(driver.encodeParameterChange(wanted, *param));
+    if (command == "set")
+    {
+        wanted.set(*param, value);
+        std::cout << param->id << ": " << param->display(before.patch->get(*param)) << " -> " << param->display(value)
+                  << "\n";
+        sender.enqueue(driver.encodeParameterChange(wanted, *param));
+    }
+    else
+    {
+        wanted = *loaded;
+        std::cout << "Sending: " << wanted.name() << "\n";
+        for (auto &m : driver.encodeEditBuffer(wanted))
+            sender.enqueue(std::move(m));
+    }
 
     const auto after = fetchEditBuffer(driver, sender, inbox, timeout);
     if (!after.patch)
     {
-        std::cerr << "The change was sent but could not be read back.\n";
+        std::cerr << "The data was sent but could not be read back.\n";
         explainFailure(after, o);
         return 1;
     }
@@ -308,7 +346,8 @@ try
             std::cerr << "  " << d << "\n";
         return 1;
     }
-    std::cout << "Verified: the synth reports the new value and nothing else changed.\n";
+    std::cout << (command == "set" ? "Verified: the synth reports the new value and nothing else changed.\n"
+                                   : "Verified: the synth reports exactly the voice that was sent.\n");
     return 0;
 } catch (const UsageError &e)
 {

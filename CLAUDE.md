@@ -9,10 +9,9 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Done: Qt-free core, TX81Z edit-buffer driver, TX81Z description (96 parameters),
   simulated round-trip test (passes; clean with -Wall -Wextra, ASan and UBSan),
   Windows command-line tool with libremidi port code.
-- Works on a real TX81Z over WIDI (2027-01-01, channel 1): reading the edit buffer
-  and changing one VCED (op1.level) and one ACED (op1.waveform) parameter, both
-  verified by read-back.
-- NOT yet tested on hardware: sending a whole voice (encodeEditBuffer).
+- Works on a real TX81Z over WIDI (2027-01-01, channel 1), all verified by
+  read-back: reading the edit buffer, changing one VCED (op1.level) and one ACED
+  (op1.waveform) parameter, and sending a whole voice.
 - Missing: Qt UI, SQLite librarian, TX81Z banks (VMEM) and
   performances (PCED/PMEM), JV and Proteus drivers.
 
@@ -31,8 +30,8 @@ MSVC 14.52.
 - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED)
 - `tx81z.json`: parameter description; operators use a template with instances
 - `midi_session.hpp`: SysexInbox (reassembles SysEx, thread-safe), fetchEditBuffer,
-  value parsing and patch comparison; no MIDI library or synth specifics
-- `tx81z_cli.cpp`: command-line tool (list, params, get, set); Windows only
+  decodeDump, value parsing and patch comparison; no MIDI library or synth specifics
+- `tx81z_cli.cpp`: command-line tool (list, params, get, set, send); Windows only
 - `test_tx81z.cpp`, `test_midi_session.cpp`: hardware-free tests
 
 ## Design decisions
@@ -77,7 +76,6 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-Reading and single-parameter edits are confirmed on the TX81Z, so UI work can
-start. Before the librarian relies on it, test sending a whole voice: read the
-edit buffer, send it back and compare. The TX81Z is connected through the WIDI
-Uhost, not the UMC1820.
+The TX81Z edit-buffer protocol is confirmed on hardware, so UI work can start.
+The TX81Z is connected through the WIDI Uhost, not the UMC1820. To back up or
+restore a voice: `tx81z_cli get --save FILE`, `tx81z_cli send FILE`.

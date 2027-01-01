@@ -48,6 +48,10 @@ struct FakeTx81z : MidiTransport {
                     inbox.push(Bytes{0xFE});
                 }
         }
+        else if (m.size() == 41) // ACED dump
+            patch.setBlock("aced", m.subspan(16, 23));
+        else if (m.size() == 101) // VCED dump
+            patch.setBlock("vced", m.subspan(6, 93));
         else if (m.size() == 7 && (m[3] == 0x12 || m[3] == 0x13))
         {
             const std::string block = m[3] == 0x12 ? "vced" : "aced";
@@ -58,12 +62,12 @@ struct FakeTx81z : MidiTransport {
     }
 };
 
-template <typename F> bool throwsInvalid(F f)
+template <typename E = std::invalid_argument, typename F> bool throws(F f)
 {
     try
     {
         f();
-    } catch (const std::invalid_argument &)
+    } catch (const E &)
     {
         return true;
     }
@@ -86,10 +90,10 @@ int main(int argc, char **argv)
     CHECK(parseDisplayValue(device->parameter("algorithm"), "5") == 4);
     CHECK(parseDisplayValue(device->parameter("op1.detune"), "-3") == 0);
     CHECK(parseDisplayValue(device->parameter("op1.waveform"), "w5") == 4);
-    CHECK(throwsInvalid([&] { parseDisplayValue(device->parameter("algorithm"), "0"); }));
-    CHECK(throwsInvalid([&] { parseDisplayValue(device->parameter("algorithm"), "9"); }));
-    CHECK(throwsInvalid([&] { parseDisplayValue(device->parameter("op1.level"), "5x"); }));
-    CHECK(throwsInvalid([&] { parseDisplayValue(device->parameter("op1.waveform"), "W9"); }));
+    CHECK(throws([&] { parseDisplayValue(device->parameter("algorithm"), "0"); }));
+    CHECK(throws([&] { parseDisplayValue(device->parameter("algorithm"), "9"); }));
+    CHECK(throws([&] { parseDisplayValue(device->parameter("op1.level"), "5x"); }));
+    CHECK(throws([&] { parseDisplayValue(device->parameter("op1.waveform"), "W9"); }));
 
     const Yamaha4OpDriver driver(device, 2);
     FakeTx81z synth(device, 2, inbox);
@@ -110,6 +114,27 @@ int main(int argc, char **argv)
         CHECK(after.patch && differences(wanted, *after.patch).empty());
         before = after;
     }
+
+    // Save a voice to a file image, load it and send it over a different one.
+    Bytes file;
+    for (const auto &m : before.dump)
+        file.insert(file.end(), m.begin(), m.end());
+    const auto loaded = decodeDump(driver, file);
+    CHECK(differences(loaded, *before.patch).empty());
+    synth.patch = Patch(device);
+    for (auto &m : driver.encodeEditBuffer(loaded))
+        sender.enqueue(std::move(m));
+    const auto sent = fetchEditBuffer(driver, sender, inbox, Millis(2000));
+    CHECK(sent.patch && sent.patch->name() == "LatelyTest" && differences(loaded, *sent.patch).empty());
+
+    // Damaged, incomplete, wrong-channel and empty files are refused.
+    using Error = std::runtime_error;
+    auto bad = file;
+    bad[60] ^= 1;
+    CHECK(throws<Error>([&] { decodeDump(driver, bad); }));
+    CHECK(throws<Error>([&] { decodeDump(driver, std::span(file).first(41)); }));
+    CHECK(throws<Error>([&] { decodeDump(Yamaha4OpDriver(device, 3), file); }));
+    CHECK(throws<Error>([&] { decodeDump(driver, Bytes{}); }));
 
     // Failures are told apart.
     synth.corrupt = true;

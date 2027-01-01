@@ -117,6 +117,24 @@ inline FetchResult fetchEditBuffer(const SynthDriver &driver, PacedSender &sende
     return r;
 }
 
+// Decodes saved SysEx, e.g. a .syx file holding one dump. Throws if the data has
+// no complete, valid dump for this driver (including its channel).
+inline Patch decodeDump(const SynthDriver &driver, std::span<const std::uint8_t> sysex)
+{
+    SysexInbox messages;
+    messages.push(sysex);
+    const auto receiver = driver.makeReceiver();
+    while (const auto m = messages.waitPop(Millis(0)))
+    {
+        auto step = receiver->feed(*m);
+        if (!step.error.empty())
+            throw std::runtime_error(step.error);
+        if (step.patch)
+            return std::move(*step.patch);
+    }
+    throw std::runtime_error("no complete voice dump found");
+}
+
 // Reads a value as the user sees it (a label, or a number including
 // displayOffset) and returns the raw value.
 inline int parseDisplayValue(const ParameterDef &p, std::string_view text)
