@@ -18,10 +18,12 @@ constexpr const char *kUsage = R"(Usage:
   p2k_cli preset N ROM [options]            read a stored preset; ROM 0 is user memory
   p2k_cli names TYPE ROM FIRST COUNT [options]
                                             TYPE: preset, instrument, arp, setup, demo, riff
+  p2k_cli value ID [options]                read one parameter that belongs to no layer
   p2k_cli value ID LAYER [options]          read one parameter of the current preset
   p2k_cli set ID LAYER VALUE [options]      change it, then read it back
                                             ID: see E-mu's specification, LAYER: 1-4
   p2k_cli stream ID LAYER COUNT INTERVAL    many changes, one every INTERVAL ms, then the old value
+  p2k_cli listen [options]                  guided test: which changes of the preset are heard?
   p2k_cli send FILE [options]               load a saved preset as the current one, then read it back
 
 Options:
@@ -30,10 +32,11 @@ Options:
   --out P        output port, overrides --port
   --id N         the synth's device ID, 0-126 (default 0)
   --timeout MS   how long to wait for an answer (default 3000)
+  --channel N    listen: MIDI channel to play notes on, 1-16 (default 1)
   --pause MS     send: pause after each part of the preset (default 150)
   --save FILE    preset: write the received SysEx to a new file
 
-set, stream and send change the current preset only, until another one is selected.
+set, stream, listen and send change the current preset only, until another one is selected.
 Nothing is stored.
 )";
 
@@ -43,6 +46,7 @@ struct Options {
     int id = 0;
     int timeoutMs = 3000;
     int pauseMs = 150;
+    int channel = 1;
 };
 
 Options parseOptions(int argc, char **argv)
@@ -69,6 +73,8 @@ Options parseOptions(int argc, char **argv)
             o.id = parseInt(a, value(), 0, 126);
         else if (a == "--timeout")
             o.timeoutMs = parseInt(a, value(), 1, 60000);
+        else if (a == "--channel")
+            o.channel = parseInt(a, value(), 1, 16);
         else if (a == "--pause")
             o.pauseMs = parseInt(a, value(), 0, 5000);
         else if (a.starts_with("--"))
@@ -139,9 +145,10 @@ public:
     {
         const auto point = [&](const char *name, int selector, int value) {
             const int before = read(selector);
-            if (before != value)
-                send(p2k::parameterEdit(id_, selector, value));
-            const int now = before == value ? before : read(selector);
+            // Even if it is selected already: without this, edits after sending a whole preset
+            // were read back but not heard.
+            send(p2k::parameterEdit(id_, selector, value));
+            const int now = read(selector);
             std::cout << name << ": was " << before << ", is " << now << "\n";
             if (now != value)
                 throw std::runtime_error("the synth did not select the edit buffer and layer; nothing was changed");
@@ -291,6 +298,13 @@ int names(const Options &o)
 // Reads or changes one parameter of a layer in the edit buffer.
 int parameter(const Options &o, bool change)
 {
+    if (!change && o.args.size() == 2)
+    {
+        const int id = parseInt("ID", o.args[1], 1, 0x3FFF);
+        Session s(o);
+        std::cout << "Parameter " << id << ": " << s.read(id) << "\n";
+        return 0;
+    }
     if (o.args.size() != (change ? 4 : 3))
         throw UsageError(change ? "set needs ID LAYER VALUE" : "value needs ID LAYER");
     const int id = parseInt("ID", o.args[1], 899, 0x3FFF);
@@ -400,6 +414,101 @@ int stream(const Options &o)
     return now == last && answers.empty() && restored ? 0 : 1;
 }
 
+// Edisyn says that single changes are not heard after a whole preset was sent. Finds out
+// with the help of the user's ears, by turning the volume of all layers down.
+int listen(const Options &o)
+{
+    constexpr int kVolume = 1410, kSilent = -96, kRomOfChannel = 138;
+    const auto ask = [](const std::string &question) {
+        std::cout << question << std::flush;
+        std::string line;
+        if (!std::getline(std::cin, line))
+            throw std::runtime_error("stopped. Select the preset again on the synth to undo the changes");
+        return line;
+    };
+    ask("Close synthedit. Select another preset on the synth, then the one to test again.\nThen press Enter. ");
+
+    Session s(o);
+    const auto original = s.readPreset(p2k::kEditBuffer, p2k::kUserRom);
+    std::cout << "The edit buffer holds \"" << original.name() << "\".\n";
+    if (ask("Is that the preset on the display? (y/n) ") != "y")
+        throw std::runtime_error("the edit buffer is not the preset on the display; nothing was changed");
+
+    // Where the volumes are in the data.
+    using D = p2k::PresetDump;
+    const auto &n = original.counts;
+    const int layerSize = std::accumulate(n.begin() + D::LayerGeneral, n.end(), 0);
+    const auto volumeAt = [&](int layer) {
+        const int words = n[D::Common] + n[D::Reserved] + n[D::Effects] + n[D::Links] + layer * layerSize + 1;
+        return p2k::kNameLength + 2 * static_cast<std::size_t>(words);
+    };
+    auto silent = original;
+    std::vector<int> volumes;
+    for (int layer = 0; layer < n[D::Layers]; ++layer)
+    {
+        const auto at = volumeAt(layer);
+        volumes.push_back(p2k::signedWord(original.data, at));
+        silent.data[at] = kSilent & 0x7F;
+        silent.data[at + 1] = kSilent >> 7 & 0x7F;
+    }
+
+    const auto edit = [&](int id, int value) { s.send(p2k::parameterEdit(o.id, id, value)); };
+    const auto setVolumes = [&](const std::vector<int> &values) {
+        for (std::size_t layer = 0; layer < values.size(); ++layer)
+        {
+            edit(p2k::kPresetSelect, -1);
+            edit(p2k::kLayerSelect, static_cast<int>(layer));
+            if (s.read(p2k::kPresetSelect) != -1)
+                throw std::runtime_error("the synth did not select the edit buffer");
+            edit(kVolume, values[layer]);
+        }
+    };
+    const auto sendPreset = [&](const D &preset) {
+        for (const auto &m : p2k::encodeForEditBuffer(o.id, preset))
+            s.send(m, Millis(o.pauseMs));
+    };
+    const auto all = [&](int value) { return std::vector<int>(volumes.size(), value); };
+    int step = 0;
+    std::string summary;
+    const auto heard = [&](const std::string &what) {
+        const auto channel = static_cast<std::uint8_t>(o.channel - 1);
+        for (;;)
+        {
+            s.send(Bytes{static_cast<std::uint8_t>(0x90 | channel), 60, 100}, Millis(1200));
+            s.send(Bytes{static_cast<std::uint8_t>(0x80 | channel), 60, 0}, Millis(300));
+            const auto answer = ask(std::to_string(step + 1) + ". Did you hear a note? (y/n, Enter: again) ");
+            if (answer != "y" && answer != "n")
+                continue;
+            summary += std::to_string(++step) + ". " + what + ": " + (answer == "y" ? "heard" : "silent") + "\n";
+            return answer == "y";
+        }
+    };
+
+    heard("unchanged");
+    setVolumes(all(kSilent));
+    heard("turned down with single changes");
+    setVolumes(volumes);
+    heard("turned up with single changes");
+    sendPreset(silent);
+    heard("whole preset sent, turned down");
+    sendPreset(original);
+    heard("whole preset sent, unchanged");
+    setVolumes(all(kSilent));
+    if (heard("then turned down with single changes"))
+    {
+        // Edisyn's way out: writing the ROM of the channel's preset, here with the value it has.
+        edit(kRomOfChannel, s.read(kRomOfChannel));
+        heard("after the extra message");
+        setVolumes(all(kSilent + 1));
+        heard("turned down again after it");
+    }
+    sendPreset(original);
+    const bool restored = s.readPreset(p2k::kEditBuffer, p2k::kUserRom).data == original.data;
+    std::cout << "\nResult for \"" << original.name() << "\":\n"
+              << summary << (restored ? "The preset is back as it was.\n" : "Select the preset again on the synth.\n");
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -417,6 +526,8 @@ try
         return names(o);
     if (command == "value" || command == "set")
         return parameter(o, command == "set");
+    if (command == "listen")
+        return listen(o);
     if (command == "send")
         return send(o);
     if (command == "stream")
