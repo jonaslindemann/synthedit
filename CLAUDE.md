@@ -7,16 +7,19 @@ All are connected through WIDI Bluetooth MIDI adapters.
 ## Status
 
 - Done: Qt-free core, TX81Z edit-buffer driver, TX81Z description (96 parameters),
-  simulated round-trip test (passes; clean with -Wall -Wextra, ASan and UBSan).
+  simulated round-trip test (passes; clean with -Wall -Wextra, ASan and UBSan),
+  Windows command-line tool with libremidi port code.
 - NOT yet tested against a real TX81Z or over WIDI.
-- Missing: MIDI port code, Qt UI, SQLite librarian, TX81Z banks (VMEM) and
+- Missing: Qt UI, SQLite librarian, TX81Z banks (VMEM) and
   performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
 
     cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
 
-nlohmann/json is found on the system or fetched by CMake.
+nlohmann/json is found on the system or fetched by CMake. On Windows, libremidi is
+fetched too, pinned to a commit after v5.4.3 because v5.4.3 does not compile with
+MSVC 14.52.
 
 ## Files
 
@@ -24,7 +27,10 @@ nlohmann/json is found on the system or fetched by CMake.
   DriverRegistry, MidiTransport, PacedSender
 - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED)
 - `tx81z.json`: parameter description; operators use a template with instances
-- `test_tx81z.cpp`: hardware-free test
+- `midi_session.hpp`: SysexInbox (reassembles SysEx, thread-safe), fetchEditBuffer,
+  value parsing and patch comparison; no MIDI library or synth specifics
+- `tx81z_cli.cpp`: command-line tool (list, params, get, set); Windows only
+- `test_tx81z.cpp`, `test_midi_session.cpp`: hardware-free tests
 
 ## Design decisions
 
@@ -35,7 +41,9 @@ nlohmann/json is found on the system or fetched by CMake.
 - DumpReceiver can return replies mid-dump, for the Proteus 2000 handshake.
 - PacedSender is single-threaded: call `pump()` from a timer. It spaces messages
   by DIN wire time plus a per-device gap and coalesces queued edits by key.
-- MIDI library: RtMidi or libremidi (leaning libremidi; not decided).
+- MIDI library: libremidi, WinMM backend (the WIDI Uhost is a normal USB MIDI port).
+- SysEx is reassembled by SysexInbox from libremidi's raw data: libremidi's own
+  reassembly keeps active-sensing bytes that arrive inside a split message.
 - Librarian: SQLite, no synth-specific code.
 
 ## TX81Z protocol facts
@@ -65,7 +73,14 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-Write a small command-line tool that lists MIDI ports, requests the current
-TX81Z voice, prints its name and changes one parameter. Run it over a cable
-first, then over WIDI, and compare the dumps before writing any UI.
-Ask which OS it will run on. Dumps need MIDI In and Out both connected.
+Run `tx81z_cli` against the real TX81Z on Windows, over a cable first, then over
+WIDI, and compare the dumps before writing any UI. Dumps need MIDI In and Out
+both connected. For the same voice:
+
+    tx81z_cli list
+    tx81z_cli get --port UMC1820 --all --save cable.syx
+    tx81z_cli get --port WIDI --save widi.syx
+    fc /b cable.syx widi.syx
+    tx81z_cli set op1.level 80 --port WIDI
+
+`set` changes the edit buffer only, then reads it back to verify the change.
