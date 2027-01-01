@@ -80,8 +80,8 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     name_->setMaxLength(static_cast<int>(device_->patchName.length));
     name_->setValidator(new QRegularExpressionValidator(QRegularExpression("[ -~]*"), name_)); // ASCII
     auto font = name_->font();
-    font.setPointSizeF(font.pointSizeF() * 1.6);
-    font.setBold(true);
+    font.setPointSizeF(font.pointSizeF() * 1.4);
+    font.setWeight(QFont::DemiBold);
     name_->setFont(font);
     name_->setMaximumWidth(QFontMetrics(font).horizontalAdvance('W') * (name_->maxLength() + 2));
     connect(name_, &QLineEdit::editingFinished, this, [this] { editor_.setName(name_->text().toStdString()); });
@@ -97,10 +97,14 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     setCentralWidget(central);
     buildVoicesPanel();
 
-    connect(&editor_, &PatchEditor::loaded, this, &MainWindow::showPatch);
+    connect(&editor_, &PatchEditor::loaded, this, [this] {
+        loaded_ = editor_.patch();
+        showPatch(*loaded_);
+    });
     connect(&editor_, &PatchEditor::replaced, this, [this] {
-        showPatch();
+        showPatch(*editor_.patch());
         keepEditInBank();
+        updateCompare();
         updateTitle();
         if (live_)
             QMetaObject::invokeMethod(worker_, [w = worker_, patch = *editor_.patch()] { w->queueVoice(patch); });
@@ -108,6 +112,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     connect(&editor_, &PatchEditor::valueChanged, this, [this](int index, int raw) {
         showValue(static_cast<std::size_t>(index), raw);
         keepEditInBank();
+        updateCompare();
         if (live_)
             QMetaObject::invokeMethod(
                 worker_, [w = worker_, patch = *editor_.patch(), index] { w->sendParameter(patch, index); });
@@ -115,6 +120,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     connect(&editor_, &PatchEditor::nameChanged, this, [this] {
         name_->setText(QString::fromStdString(editor_.patch()->name()));
         keepEditInBank();
+        updateCompare();
         updateTitle();
         if (live_)
             QMetaObject::invokeMethod(worker_, [w = worker_, patch = *editor_.patch()] { w->queueVoice(patch); });
@@ -319,6 +325,12 @@ QWidget *MainWindow::buildTopBar()
     menu->addActions({storeVoice_, addToLibrary_, saveAs_});
     saveButton_->setMenu(menu);
     layout->addWidget(saveButton_);
+    compareButton_ = new QPushButton(tr("Compare"));
+    compareButton_->setObjectName("compareButton");
+    compareButton_->setCheckable(true);
+    compareButton_->setToolTip(compare_->toolTip());
+    connect(compareButton_, &QPushButton::clicked, this, &MainWindow::setComparing);
+    layout->addWidget(compareButton_);
     layout->addStretch(1);
     read_ = new QPushButton(tr("&Read voice"));
     read_->setObjectName("read");
@@ -335,6 +347,10 @@ QWidget *MainWindow::buildTopBar()
     midiButton_->setObjectName("midi");
     connect(midiButton_, &QPushButton::clicked, midiDialog_, &QDialog::open);
     layout->addWidget(midiButton_);
+    // As high as the name.
+    for (auto *button : {saveButton_, compareButton_, read_, send_, midiButton_})
+        button->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    bar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     return bar;
 }
 
@@ -352,7 +368,9 @@ void MainWindow::updateMidiButton()
         painter.setBrush(live_ ? QColor(0x2e, 0xa0, 0x43) : QColor(0x9a, 0x9a, 0x9a));
         painter.drawEllipse(QRectF(1, 1, 8, 8));
     }
-    midiButton_->setIcon(dot);
+    QIcon icon(dot);
+    icon.addPixmap(dot, QIcon::Disabled); // still connected while comparing
+    midiButton_->setIcon(icon);
     const auto c = connection();
     midiButton_->setText(c.in.empty() || c.out.empty()
                              ? tr("Set up MIDI...")
@@ -387,11 +405,14 @@ void MainWindow::buildVoicesPanel()
     voicesTabs_->addTab(libraryTab_, tr("Library"));
     voicesTabs_->setTabVisible(voicesTabs_->indexOf(presetTab_), presetBank_->count() > 0);
     voicesTabs_->setTabEnabled(voicesTabs_->indexOf(libraryTab_), false); // until there is one
+    if (presetBank_->count() > 0)
+        voicesTabs_->setCurrentWidget(presetTab_); // these can be played without reading anything first
 
     voicesPanel_ = new QDockWidget(tr("Voices"));
     voicesPanel_->setObjectName("voicesPanel");
     voicesPanel_->setFeatures(QDockWidget::DockWidgetClosable);
     voicesPanel_->setAllowedAreas(Qt::LeftDockWidgetArea);
+    voicesPanel_->setTitleBarWidget(new QWidget); // no caption: the tabs say what it is
     voicesPanel_->setWidget(voicesTabs_);
     addDockWidget(Qt::LeftDockWidgetArea, voicesPanel_);
     auto *show = voicesPanel_->toggleViewAction();
@@ -959,7 +980,6 @@ void MainWindow::loadSettings(const QSettings &settings)
         presetBank_->setCurrentIndex(i);
     directory_ = settings.value("files/directory", directory_).toString();
     voicesPanel_->setVisible(settings.value("voices/visible", true).toBool());
-    voicesTabs_->setCurrentIndex(settings.value("voices/tab", 0).toInt());
     octave_->setValue(settings.value("keyboard/octave", octave_->value()).toInt());
     keyboardOn_->setChecked(settings.value("keyboard/on", true).toBool());
     if (settings.value("window/theme").toString() == "light")
@@ -975,7 +995,6 @@ void MainWindow::saveSettings(QSettings &settings) const
     settings.setValue("voice/bank", presetBank_->currentData());
     settings.setValue("files/directory", directory_);
     settings.setValue("voices/visible", !voicesPanel_->isHidden());
-    settings.setValue("voices/tab", voicesTabs_->currentIndex());
     settings.setValue("keyboard/octave", octave_->value());
     settings.setValue("keyboard/on", keyboardOn_->isChecked());
     settings.setValue("window/theme", light_->isChecked() ? "light" : "dark");
@@ -1015,6 +1034,12 @@ void MainWindow::buildMenus()
     redo->setShortcut(QKeySequence::Redo);
     edit->addActions({undo, redo});
     edit->addSeparator();
+    compare_ = add(
+        edit, tr("&Compare with original"), "compare", [this](bool on) { setComparing(on); },
+        tr("Switches between your version and the voice before your changes (F4)"));
+    compare_->setCheckable(true);
+    compare_->setShortcut(Qt::Key_F4);
+    addAction(compare_); // so that the key works while the menus are disabled
     storeVoice_ = add(
         edit, tr("Put voice in &bank..."), "storeVoice", [this] { storeVoice(); },
         tr("Puts the voice in the window in a place in the bank list"));
@@ -1179,12 +1204,52 @@ void MainWindow::loadBankVoice(int row)
     }
 }
 
-void MainWindow::showPatch()
+void MainWindow::showPatch(const Patch &patch)
 {
-    const auto &patch = *editor_.patch();
     name_->setText(QString::fromStdString(patch.name()));
     for (std::size_t i = 0; i < widgets_.size(); ++i)
         showValue(i, patch.get(device_->parameters[i]));
+}
+
+// What the edited voice is compared with. For one in the bank: as it is stored, because
+// its changes stay there when other voices are opened in between.
+const Patch &MainWindow::original() const
+{
+    return home_ >= 0 ? bankStored_[static_cast<std::size_t>(home_)] : *loaded_;
+}
+
+void MainWindow::setComparing(bool on)
+{
+    if (on == comparing_)
+        return;
+    if (on && name_->isModified())
+        editor_.setName(name_->text().toStdString());
+    comparing_ = on;
+    const auto &patch = on ? original() : *editor_.patch();
+    showPatch(patch);
+    QMetaObject::invokeMethod(worker_, [w = worker_, patch] { w->queueVoice(patch); });
+    message_->show(
+        on ? tr("This is the original, \"%1\". Click Compare again to go back to your version.").arg(displayName(patch))
+           : tr("This is your version, \"%1\".").arg(displayName(patch)));
+    setState(false, live_);
+}
+
+// For when the synth cannot be told.
+void MainWindow::endComparing()
+{
+    if (!std::exchange(comparing_, false))
+        return;
+    showPatch(*editor_.patch());
+}
+
+void MainWindow::updateCompare()
+{
+    const bool possible =
+        comparing_ || (live_ && !busy_ && editor_.patch() && !differences(*editor_.patch(), original()).empty());
+    compare_->setEnabled(possible);
+    compare_->setChecked(comparing_);
+    compareButton_->setEnabled(possible);
+    compareButton_->setChecked(comparing_);
 }
 
 void MainWindow::showValue(std::size_t index, int raw)
@@ -1233,6 +1298,7 @@ void MainWindow::onVoiceRead(const Patch &patch)
 // The voice stays in the window, so that it can be saved or sent again.
 void MainWindow::showFailure(const QString &message)
 {
+    endComparing();
     afterWrite_ = {};
     replacing_.reset();
     loadingInto_ = false;
@@ -1247,24 +1313,27 @@ void MainWindow::setState(bool busy, bool live)
     busy_ = busy;
     live_ = live;
     const bool voice = editor_.patch().has_value();
+    // While comparing, only playing and going back are possible.
+    const bool locked = busy || comparing_;
     // Otherwise disabling the focused button moves the focus to some control.
-    if (busy)
+    if (locked)
         centralWidget()->setFocus();
-    pages_->setEnabled(voice && !busy);
-    name_->setEnabled(voice && !busy);
+    pages_->setEnabled(voice && !locked);
+    name_->setEnabled(voice && !locked);
     keyboard_->setEnabled(live && !busy); // also stops held notes
-    send_->setEnabled(voice && !busy);
-    read_->setEnabled(!busy);
-    saveButton_->setEnabled(voice && !busy);
-    midiButton_->setEnabled(!busy);
-    voicesTabs_->setEnabled(!busy);
+    send_->setEnabled(voice && !locked);
+    read_->setEnabled(!locked);
+    saveButton_->setEnabled(voice && !locked);
+    midiButton_->setEnabled(!locked);
+    voicesTabs_->setEnabled(!locked);
+    updateCompare();
     readBank_->setEnabled(!busy && readableBank());
     updateMidiButton();
     updateLibraryButtons();
     updateBankPanel();
     save_->setEnabled(voice);
     saveAs_->setEnabled(voice);
-    menuBar()->setEnabled(!busy);
+    menuBar()->setEnabled(!locked);
     updateTitle();
 }
 
@@ -1577,7 +1646,7 @@ void MainWindow::updateBankVoice(int row)
     auto *item = bankList_->item(row);
     item->setText(place(bankPrefix_, row) + "  " + displayName(bankVoices_[i]) + (bankChanged_[i] ? " *" : ""));
     auto font = bankList_->font();
-    font.setBold(bankChanged_[i]);
+    font.setWeight(bankChanged_[i] ? QFont::DemiBold : QFont::Normal);
     item->setFont(font);
 }
 
@@ -1718,5 +1787,6 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
     if (auto *focus = focusWidget())
         focus->clearFocus(); // takes over a name or number still being typed
+    setComparing(false);     // leaves the synth with the edited voice
     event->setAccepted(mayDiscardChanges() && mayDiscardBank([this] { close(); }));
 }

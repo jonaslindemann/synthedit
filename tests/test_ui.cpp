@@ -1,7 +1,9 @@
 // Drives the real window against a simulated TX81Z; needs no hardware.
 #include <QAction>
 #include <QMenu>
+#include <QMenuBar>
 #include <QPainter>
+#include <QScreen>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -32,6 +34,7 @@ class TestUi : public QObject {
         UnprotectMemory
     };
     std::atomic<Panel> panel_{Panel::Nothing};
+    std::atomic<int> levelAtNote_{-1}; // op1.level of the synth when it last got a note
     std::mutex mutex_;
     std::vector<Bytes> played_; // short messages the synth received
 
@@ -190,6 +193,7 @@ private slots:
             auto synth = std::make_unique<FakeTx81z>(d, 2, inbox);
             synth->silent = out == "Silent";
             synth->onShortMessage = [this, s = synth.get()](Bytes m) {
+                levelAtNote_ = s->patch.get("op1.level");
                 const auto action = panel_.exchange(Panel::Nothing);
                 if (action == Panel::StoreVoice)
                 {
@@ -394,6 +398,8 @@ private slots:
         read(); // the synth got it
         QCOMPARE(values(), (QList<int>{20, 20, 10, 5, 15}));
 
+        for (const char *button : {"save", "compareButton", "read", "send", "midi"})
+            QCOMPARE(find<QPushButton>(button)->height(), find<QLineEdit>("voiceName")->height());
         // All of it fits beside the bank.
         action("readBank")->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
@@ -427,6 +433,97 @@ private slots:
         QVERIFY(!undo()->isEnabled());
         read();
         QCOMPARE(slider->value(), 90);
+    }
+
+    void comparesWithOriginal()
+    {
+        auto *button = find<QPushButton>("compareButton");
+        auto *level = control<QSpinBox>("op1.level");
+        auto *list = find<QListWidget>("bankVoices");
+        // What the synth plays once everything has arrived.
+        const auto plays = [&](int expected) {
+            return QTest::qWaitFor(
+                [&] {
+                    QTest::mouseClick(find<NoteKeyboard>("keyboard"), Qt::LeftButton);
+                    QTest::qWait(30);
+                    return levelAtNote_ == expected;
+                },
+                3000);
+        };
+        QVERIFY(!button->isEnabled());
+        read();
+        QVERIFY(!button->isEnabled()); // no changes yet
+        level->setValue(40);
+        rename("Mine");
+        level->setValue(41);
+        QVERIFY(button->isEnabled());
+
+        button->click();
+        QVERIFY(button->isChecked());
+        QCOMPARE(level->value(), 90);
+        QCOMPARE(voice(), "LatelyTest");
+        QVERIFY(message().contains("original") && message().contains("LatelyTest"));
+        QVERIFY(plays(90));
+        QVERIFY(!level->isEnabled() && !find<QPushButton>("read")->isEnabled() && !list->isEnabled());
+        QTest::keyClick(window_.get(), Qt::Key_Z, Qt::ControlModifier); // no undo now
+        QCOMPARE(level->value(), 90);
+        if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+            QVERIFY(window_->grab().save(shot + "compare.png"));
+
+        button->click();
+        QVERIFY(!button->isChecked());
+        QCOMPARE(level->value(), 41);
+        QCOMPARE(voice(), "Mine");
+        QVERIFY(plays(41));
+        QVERIFY(level->isEnabled());
+
+        // By key, there and back; then everything works as before.
+        window_->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(window_.get()));
+        QTest::keyClick(window_.get(), Qt::Key_F4);
+        QCOMPARE(level->value(), 90);
+        QTest::keyClick(window_.get(), Qt::Key_F4);
+        QCOMPARE(level->value(), 41);
+        undo()->trigger();
+        undo()->trigger();
+        undo()->trigger();
+        QCOMPARE(level->value(), 90);
+        QVERIFY(!button->isEnabled()); // nothing left to compare
+        undo()->trigger();
+        read();
+        QCOMPARE(level->value(), 90);
+
+        // In the bank: with what is stored, also after opening another voice.
+        action("readBank")->trigger();
+        idle();
+        const auto click = [&](int row) {
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row)).center());
+            idle();
+        };
+        click(6);
+        level->setValue(70);
+        click(7);
+        QVERIFY(!button->isEnabled());
+        click(6);
+        QCOMPARE(level->value(), 70);
+        button->click();
+        QCOMPARE(level->value(), 6);
+        QCOMPARE(list->item(6)->text(), "I07  I7 *"); // the change is still there
+        button->click();
+        QCOMPARE(level->value(), 70);
+        QVERIFY(plays(70));
+
+        // Closing goes back first.
+        button->click();
+        window_->askToKeepBank = [&](bool) { return MainWindow::Answer::Cancel; };
+        QVERIFY(!window_->close());
+        QVERIFY(!button->isChecked());
+        QCOMPARE(level->value(), 70);
+
+        // Not without the synth.
+        choose("Silent");
+        read();
+        QVERIFY(!button->isEnabled());
     }
 
     void showsMessagesInStatusBar()
@@ -1432,8 +1529,35 @@ private slots:
             QCOMPARE(lightness() > 200, QString(name) == "light");
             QCOMPARE(picture() != dark, QString(name) == "light");
             if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+            {
                 QVERIFY(window_->grab().save(shot + name + ".png"));
+                // From the screen, because Windows draws the corners and the shadow.
+                for (auto *top : window_->menuBar()->actions())
+                {
+                    auto *menu = top->menu();
+                    menu->popup(window_->mapToGlobal(QPoint(300, 200)));
+                    QTest::qWait(400);
+                    const auto area = menu->geometry().adjusted(-8, -8, 8, 8);
+                    QVERIFY(menu->screen()
+                                ->grabWindow(0, area.x(), area.y(), area.width(), area.height())
+                                .save(shot + name + top->text().remove('&') + ".png"));
+                    menu->close();
+                }
+            }
         }
+        if (QGuiApplication::platformName() == "windows")
+            for (QWidget *w : {static_cast<QWidget *>(window_->menuBar()->actions().first()->menu()),
+                               static_cast<QWidget *>(find<QListWidget>("bankVoices"))})
+                QCOMPARE(w->font().family(), window_->font().family());
+        // Letters for Alt are underlined only after Alt.
+        const auto underlined = [&] { return window_->style()->styleHint(QStyle::SH_UnderlineShortcut) != 0; };
+        QVERIFY(!underlined());
+        QTest::keyPress(window_.get(), Qt::Key_Alt);
+        QVERIFY(underlined());
+        QTest::keyRelease(window_.get(), Qt::Key_Alt);
+        QVERIFY(underlined());
+        QTest::mouseClick(window_->centralWidget(), Qt::LeftButton);
+        QVERIFY(!underlined());
         // Remembered.
         QTemporaryDir dir;
         QSettings settings(dir.filePath("s.ini"), QSettings::IniFormat);
@@ -1453,9 +1577,11 @@ private slots:
         find<QSpinBox>("octave")->setValue(5);
         action("keyboardOn")->setChecked(false);
         choose("Silent");
+        showTab(0);
         window_->saveSettings(settings);
         init();
         window_->loadSettings(settings);
+        QCOMPARE(find<QTabWidget>("voicesTabs")->currentIndex(), 1); // always starts with the presets
         QCOMPARE(find<QSpinBox>("octave")->value(), 5);
         QCOMPARE(find<NoteKeyboard>("keyboard")->octave(), 5);
         QVERIFY(!action("keyboardOn")->isChecked());

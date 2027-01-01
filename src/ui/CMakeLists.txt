@@ -14,6 +14,7 @@ add_library(synthedit_ui STATIC
 target_link_libraries(synthedit_ui PUBLIC Qt6::Widgets Qt6::Sql synthcore)
 
 if(WIN32)
+  target_link_libraries(synthedit_ui PRIVATE dwmapi) # rounded menus
   qt_add_executable(synthedit WIN32 main.cpp)
   target_link_libraries(synthedit PRIVATE synthedit_ui synthmidi)
   qt_add_resources(synthedit descriptions PREFIX / BASE ${PROJECT_SOURCE_DIR}/src/devices

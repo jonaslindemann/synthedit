@@ -17,6 +17,8 @@ std::string operatorId(int op)
     return "op" + std::to_string(op) + ".";
 }
 
+constexpr int kGap = 6; // between the boxes, in both directions
+
 // Label and control in a grid with two such pairs side by side.
 void place(QGridLayout *grid, int row, int column, const QString &name, QWidget *control, int span = 1)
 {
@@ -46,14 +48,17 @@ FmPage::FmPage(const DeviceDescription &device, QWidget *parent)
     }
     auto *layout = new QHBoxLayout(this);
     layout->setContentsMargins(6, 12, 6, 2);
+    layout->setSpacing(kGap);
     layout->addWidget(buildVoice());
     auto *right = new QVBoxLayout;
+    right->setSpacing(kGap);
     layout->addLayout(right, 1);
 
     details_ = new QStackedWidget;
     details_->setObjectName("operators");
     right->addWidget(details_, 1);
     auto *cards = new QHBoxLayout;
+    cards->setSpacing(kGap);
     right->addLayout(cards);
     cards_ = new QButtonGroup(this);
     for (int op = 1; op <= 4; ++op)
@@ -91,7 +96,7 @@ QWidget *FmPage::buildVoice()
     column->setFixedWidth(309);
     auto *layout = new QVBoxLayout(column);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(4);
+    layout->setSpacing(kGap);
 
     auto *algorithm = new QGroupBox(tr("Algorithm"));
     auto *grid = pairs(algorithm);
@@ -131,6 +136,7 @@ QWidget *FmPage::buildOperator(int op)
     auto *content = new QWidget;
     auto *layout = new QHBoxLayout(content);
     layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(kGap);
 
     auto *envelope = new QGroupBox(tr("Envelope"));
     auto *grid = new QGridLayout(envelope);
@@ -172,6 +178,7 @@ QWidget *FmPage::buildOperator(int op)
     layout->addWidget(envelope, 3);
 
     auto *column = new QVBoxLayout;
+    column->setSpacing(kGap);
     layout->addLayout(column, 2);
     views.frequency = new QGroupBox;
     views.frequency->setObjectName(QString("frequency%1").arg(op));

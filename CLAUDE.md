@@ -33,6 +33,7 @@ All are connected through WIDI Bluetooth MIDI adapters.
   real TX81Z.
 - FM editor page (drawn algorithm, draggable envelope) and the tabbed side panel: tested
   against the simulated synth; no result from the real one noted yet.
+- Compare (A/B) is tested only against the simulated synth.
 - Missing: tags and renaming in the library, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
@@ -109,9 +110,14 @@ depend only on `core`.
   in a dialog. Every command is in the menus; a tab shows at most one button, and only when it
   can do something. Actions on one voice of a list are in its right-click menu. Add new
   commands to the menus, not as buttons.
+- Compare shows the original and sends it to the synth's edit buffer; PatchEditor keeps the
+  edited voice. Everything but playing is disabled meanwhile (`locked` in setState). The
+  original is the stored version for a voice of the bank, otherwise the voice as loaded.
 - Colours are in `theme.cpp`: a palette and a small style sheet over Qt's Fusion style, dark
   (default) or light. Drawings take their colours from the palette; do not write colours
   elsewhere, and do not style number boxes in the sheet (Qt then drops their arrows).
+  Font and menus follow Windows 11: Segoe UI Variable, semibold instead of bold, menu corners
+  rounded by Windows, Alt letters underlined only after Alt.
 - The UI is "live" while the synth is known to hold the window's voice; only then
   are edits sent. A failure ends that but keeps the voice in the window.
 - Selecting a stored voice: see Selector in the Yamaha driver. It reads the

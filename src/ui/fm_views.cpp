@@ -130,7 +130,7 @@ void AlgorithmView::paintEvent(QPaintEvent *)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     if (!isEnabled())
-        painter.setOpacity(0.4);
+        painter.setOpacity(0.9); // the palette has dimmed colours already
     const auto &algorithm = fm::algorithms()[static_cast<std::size_t>(algorithm_)];
     const auto accent = palette().color(QPalette::Highlight);
     const auto text = palette().color(QPalette::WindowText);
@@ -269,7 +269,7 @@ void EnvelopeView::paintEvent(QPaintEvent *)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     if (!isEnabled())
-        painter.setOpacity(0.4);
+        painter.setOpacity(0.9); // the palette has dimmed colours already
     const auto accent = palette().color(QPalette::Highlight);
     const auto text = palette().color(QPalette::Text);
     painter.setPen(faded(text, 0.25));
@@ -388,7 +388,7 @@ void OperatorCard::paintEvent(QPaintEvent *)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     if (!isEnabled())
-        painter.setOpacity(0.4);
+        painter.setOpacity(0.9); // the palette has dimmed colours already
     const auto accent = palette().color(QPalette::Highlight);
     const auto text = palette().color(QPalette::Text);
     painter.setPen(QPen(isChecked() ? accent : faded(text, 0.25), isChecked() ? 2 : 1));
@@ -404,7 +404,7 @@ void OperatorCard::paintEvent(QPaintEvent *)
     const QRectF inner = QRectF(rect()).adjusted(10, 7, -10, -8);
     const double line = fontMetrics().height();
     auto bold = font();
-    bold.setBold(true);
+    bold.setWeight(QFont::DemiBold);
     painter.setFont(bold);
     painter.setPen(text);
     painter.drawText(QRectF(inner.left(), inner.top(), 40, line), Qt::AlignLeft, tr("OP%1").arg(number_));

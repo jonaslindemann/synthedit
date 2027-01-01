@@ -84,7 +84,10 @@ private:
     QSpinBox *channel_;
     QDialog *midiDialog_;
     QPushButton *midiButton_ = nullptr; // shows the connection and opens the dialog
-    QPushButton *read_, *send_, *saveButton_;
+    QPushButton *read_, *send_, *saveButton_, *compareButton_;
+    QAction *compare_;
+    std::optional<synth::Patch> loaded_; // the window's voice before any changes
+    bool comparing_ = false;             // showing and playing the original; nothing can be edited
     QLineEdit *name_;
     StatusLabel *message_;
     // The side panel: voices from the synth's bank or a bank file, presets and the library.
@@ -171,7 +174,11 @@ private:
     void requestPreset();
     std::size_t presetBank() const;
     std::optional<std::size_t> readableBank() const;
-    void showPatch();
+    void showPatch(const synth::Patch &patch);
+    const synth::Patch &original() const;
+    void setComparing(bool on);
+    void endComparing();
+    void updateCompare();
     void showValue(std::size_t index, int raw);
     QString place(const QString &bank, int row) const;
     void readBank();
