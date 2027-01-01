@@ -105,6 +105,70 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, library.voice(999));
     }
 
+    void organises()
+    {
+        VoiceLibrary library(database(), device_);
+        const auto mine = library.add(voice("Mine", 7));
+        QVERIFY(mine.isNew);
+        QCOMPARE(mine.name, "Mine");
+        const auto same = library.add(voice("Other name", 7));
+        QVERIFY(!same.isNew);
+        QCOMPARE(same.id, mine.id);
+        QCOMPARE(same.name, "Mine");
+        QVERIFY(library.find("other").empty());
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, library.add(Patch(device_)));
+        const auto second = library.add(voice("Second", 8));
+        const auto third = library.add(voice("Third", 9));
+        QCOMPARE(library.count(), 3);
+        QCOMPARE(library.find("mine").front().path, "");
+        QVERIFY(differences(library.voice(mine.id), voice("Mine", 7)).empty());
+
+        library.setFavourite({mine.id, third.id}, true);
+        QCOMPARE(names(library.find("", true)), (QStringList{"Mine", "Third"}));
+        QCOMPARE(names(library.find("thi", true)), QStringList{"Third"});
+        QVERIFY(library.find("mine").front().favourite);
+        QVERIFY(!library.find("second").front().favourite);
+        library.setFavourite({third.id}, false);
+        QCOMPARE(names(library.find("", true)), QStringList{"Mine"});
+
+        // Importing the same sound keeps the entry.
+        write("files/mine.syx", makeDriver_(0)->encodeEditBuffer(voice("In file", 7)));
+        QCOMPARE(library.import({dir_->filePath("files")}, makeDriver_).known, 1);
+        QCOMPARE(names(library.find("file", true)), QStringList{"Mine"});
+
+        library.remove({mine.id, second.id});
+        QCOMPARE(names(library.find("")), QStringList{"Third"});
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, library.voice(mine.id));
+        // Nothing is left of it that a new voice could inherit.
+        QCOMPARE(library.import({dir_->filePath("files")}, makeDriver_).added, 1);
+        QCOMPARE(names(library.find("mine")), QStringList{"In file"}); // by its file
+        QVERIFY(!library.find("mine").front().favourite);
+    }
+
+    void upgradesVersion1()
+    {
+        {
+            VoiceLibrary library(database(), device_);
+            library.add(voice("Old one", 5));
+        }
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "old");
+            db.setDatabaseName(database());
+            QVERIFY(db.open());
+            QVERIFY(QSqlQuery(db).exec("ALTER TABLE voices DROP COLUMN favourite")); // what version 1 had
+            QVERIFY(QSqlQuery(db).exec("PRAGMA user_version = 1"));
+        }
+        QSqlDatabase::removeDatabase("old");
+        for (int i = 0; i < 2; ++i) // upgraded once, then simply opened
+        {
+            VoiceLibrary library(database(), device_);
+            QCOMPARE(names(library.find("", i == 1)), QStringList{"Old one"});
+            const auto id = library.find("").front().id;
+            QVERIFY(differences(library.voice(id), voice("Old one", 5)).empty());
+            library.setFavourite({id}, true);
+        }
+    }
+
     void refusesOtherDatabases()
     {
         write("data/library.sqlite", {Bytes(5000, 0x41)});
@@ -117,7 +181,7 @@ private slots:
             auto db = QSqlDatabase::addDatabase("QSQLITE", "newer");
             db.setDatabaseName(database());
             QVERIFY(db.open());
-            QSqlQuery(db).exec("PRAGMA user_version = 2");
+            QSqlQuery(db).exec("PRAGMA user_version = 3");
         }
         QSqlDatabase::removeDatabase("newer");
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, VoiceLibrary(database(), device_));

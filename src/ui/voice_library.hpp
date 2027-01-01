@@ -5,6 +5,8 @@
 #include <QSqlDatabase>
 #include <QStringList>
 
+#include <functional>
+
 #include "core/midi_session.hpp"
 
 class VoiceLibrary {
@@ -25,14 +27,25 @@ public:
     // Imports files, and all .syx files in folders and their subfolders. All or nothing.
     Imported import(const QStringList &paths, const synth::DriverFactory &makeDriver);
 
+    struct Added {
+        qint64 id = 0;
+        bool isNew = false; // otherwise the library had this sound, and nothing was changed
+        QString name;       // in the library
+    };
+    // Adds a voice that is in no file. Refuses impossible values.
+    Added add(const synth::Patch &voice);
+    void setFavourite(const QList<qint64> &ids, bool favourite);
+    void remove(const QList<qint64> &ids);
+
     struct Entry {
         qint64 id = 0;
         QString name;
-        QString path;     // the file it was first found in
+        bool favourite = false;
+        QString path;     // the file it was first found in; empty if added without one
         int position = 0; // from 1; 0 if the file has only this voice
     };
     // Voices with all these words in their names or file names, by name.
-    std::vector<Entry> find(const QString &words) const;
+    std::vector<Entry> find(const QString &words, bool onlyFavourites = false) const;
     synth::Patch voice(qint64 id) const;
     int count() const;
 
@@ -42,5 +55,6 @@ private:
     QSqlDatabase db_;
 
     void createTables();
-    bool add(const synth::Patch &voice, const QString &path, int position);
+    void transaction(const std::function<void()> &work);
+    bool insert(const synth::Patch &voice, const QString &path, int position);
 };

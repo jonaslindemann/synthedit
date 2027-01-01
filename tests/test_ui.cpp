@@ -925,6 +925,108 @@ private slots:
         window_.reset(); // lets go of the file before the folder is deleted
     }
 
+    void organisesLibrary()
+    {
+        QTemporaryDir dir;
+        auto *list = find<QTreeWidget>("libraryVoices");
+        auto *add = find<QPushButton>("addToLibrary");
+        auto *favourite = find<QPushButton>("favourite");
+        auto *remove = find<QPushButton>("deleteVoices");
+        auto *only = find<QCheckBox>("onlyFavourites");
+        auto *addAction = window_->findChild<QAction *>("addToLibraryAction");
+        QStringList questions;
+        bool reply = false;
+        window_->askToDelete = [&](const QString &question) {
+            questions << question;
+            return reply;
+        };
+        const auto names = [&] {
+            QStringList all;
+            for (int i = 0; i < list->topLevelItemCount(); ++i)
+                all << list->topLevelItem(i)->text(0);
+            return all;
+        };
+        const auto click = [&](int row, int column, Qt::KeyboardModifiers modifiers = {}) {
+            const auto index = list->model()->index(row, column);
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, modifiers, list->visualRect(index).center());
+            QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
+        };
+        find<QDockWidget>("libraryPanel")->show();
+        startPlaying();
+        QVERIFY(!addAction->isEnabled()); // no library yet
+        window_->openLibrary(dir.filePath("library.sqlite"));
+        QVERIFY(add->isEnabled() && addAction->isEnabled());
+        QVERIFY(!favourite->isEnabled() && !remove->isEnabled());
+
+        // The simulated voice has impossible release rates at first.
+        add->click();
+        QVERIFY(message().contains("invalid values"));
+        QCOMPARE(list->topLevelItemCount(), 0);
+        for (const auto *id : {"op1.release", "op2.release", "op3.release", "op4.release"})
+            control<QSpinBox>(id)->setValue(15);
+        rename("Alpha");
+        QVERIFY(window_->isWindowModified());
+        add->click();
+        QCOMPARE(message(), "Added Alpha to the library.");
+        QVERIFY(!window_->isWindowModified()); // the library has the changes
+        QCOMPARE(list->topLevelItem(0)->text(1), "(added)");
+        QCOMPARE(list->selectedItems().size(), 1);
+        add->click();
+        QCOMPARE(message(), "Alpha is in the library already.");
+        rename("Beta");
+        add->click();
+        QVERIFY(message().contains("as \"Alpha\""));
+        QVERIFY(window_->isWindowModified()); // that name is nowhere else
+        control<QSpinBox>("op1.level")->setValue(11);
+        addAction->trigger();
+        control<QSpinBox>("op1.level")->setValue(12);
+        auto *name = find<QLineEdit>("voiceName");
+        name->setFocus();
+        name->selectAll();
+        QTest::keyClicks(name, "Gamma");
+        addAction->trigger(); // while the name is being edited
+        QCOMPARE(names(), (QStringList{"Alpha", "Beta", "Gamma"}));
+
+        // Favourites: by the star, which does not load the voice, and by the button.
+        click(0, 2);
+        QCOMPARE(voice(), "Gamma");
+        QCOMPARE(list->topLevelItem(0)->text(2), QString(QChar(0x2605)));
+        click(2, 0, Qt::ControlModifier);
+        QCOMPARE(voice(), "Gamma");
+        QCOMPARE(list->selectedItems().size(), 2);
+        favourite->click();
+        if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+            QVERIFY(window_->grab().save(shot + "organise.png"));
+        only->setChecked(true);
+        QCOMPARE(names(), (QStringList{"Alpha", "Gamma"}));
+        QCOMPARE(list->selectedItems().size(), 2);
+        favourite->click(); // all are: none is
+        QCOMPARE(names(), (QStringList{"Alpha", "Gamma"}));
+        only->setChecked(false);
+        only->setChecked(true);
+        QCOMPARE(names(), QStringList{});
+        QVERIFY(!remove->isEnabled());
+        only->setChecked(false);
+
+        // Deleting, only after a yes.
+        click(0, 0);
+        QCOMPARE(voice(), "Alpha");
+        remove->click();
+        QCOMPARE(names().size(), 3);
+        QVERIFY(questions.back().startsWith("Delete \"Alpha\" from the library?"));
+        reply = true;
+        click(1, 0, Qt::ShiftModifier);
+        list->setFocus();
+        QTest::keyClick(list, Qt::Key_Delete);
+        QVERIFY(questions.back().startsWith("Delete 2 voices"));
+        QCOMPARE(questions.size(), 2);
+        QCOMPARE(names(), QStringList{"Gamma"});
+        QCOMPARE(voice(), "Alpha"); // the window keeps it
+        QCOMPARE(message(), "Deleted 2 voices from the library.");
+        QVERIFY(!remove->isEnabled());
+        window_.reset();
+    }
+
     void writesBankFile()
     {
         QTemporaryDir dir;

@@ -40,6 +40,8 @@ public:
     void openLibrary(const QString &path);
     // Files and folders.
     void importVoices(const QStringList &paths);
+    // The window's voice.
+    void addToLibrary();
 
     enum class Answer {
         Write, // to the synth; only from askToKeepBank
@@ -58,6 +60,8 @@ public:
     std::function<Answer(bool canWrite)> askToKeepBank;
     // Returns the row in the bank where the voice should go, or -1.
     std::function<int()> askForPlace;
+    // Asked before voices are deleted from the library.
+    std::function<bool(const QString &question)> askToDelete;
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -108,6 +112,9 @@ private:
     QLineEdit *librarySearch_;
     QTreeWidget *libraryList_;
     QLabel *libraryCount_;
+    QCheckBox *onlyFavourites_;
+    QAction *addToLibrary_;
+    QPushButton *addVoice_, *favourite_, *deleteVoices_;
     QMenu *viewMenu_;
     QAction *open_, *save_, *saveAs_;
     QString file_;      // empty: the voice has no file yet
@@ -127,6 +134,9 @@ private:
     void buildLibraryPanel();
     void showLibrary();
     void loadLibraryVoice(qint64 id);
+    void toggleFavourites(const QList<QTreeWidgetItem *> &items);
+    void deleteLibraryVoices();
+    void updateLibraryButtons();
     QWidget *buildPages();
     QWidget *buildKeyboard();
     Connection connection() const;

@@ -4,6 +4,9 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGuiApplication>
+#include <QHeaderView>
+#include <QSet>
+#include <QShortcut>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -170,6 +173,14 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
                                   tr("Replace this voice in the list with \"%1\":").arg(displayName(*editor_.patch())),
                                   places, lastPlace_, false, &ok);
         return ok ? static_cast<int>(places.indexOf(place)) : -1;
+    };
+
+    askToDelete = [this](const QString &question) {
+        QMessageBox box(QMessageBox::Warning, tr("Delete from library"), question, QMessageBox::Cancel, this);
+        const auto *remove = box.addButton(tr("Delete"), QMessageBox::DestructiveRole);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        return box.clickedButton() == remove;
     };
 
     worker_->moveToThread(&thread_);
@@ -398,6 +409,35 @@ void MainWindow::buildBankPanel()
     viewMenu_->addAction(show);
 }
 
+namespace {
+
+// Columns of the library list; the favourites are shown first.
+enum LibraryColumn {
+    VoiceColumn,
+    SourceColumn,
+    FavouriteColumn
+};
+
+qint64 libraryId(const QTreeWidgetItem *item)
+{
+    return item->data(VoiceColumn, Qt::UserRole).toLongLong();
+}
+
+bool isFavourite(const QTreeWidgetItem *item)
+{
+    return item->data(FavouriteColumn, Qt::UserRole).toBool();
+}
+
+void markFavourite(QTreeWidgetItem *item, bool favourite)
+{
+    item->setData(FavouriteColumn, Qt::UserRole, favourite);
+    item->setText(FavouriteColumn, favourite ? QString(QChar(0x2605)) : QString(QChar(0x2606))); // stars
+    item->setData(FavouriteColumn, Qt::AccessibleTextRole,
+                  favourite ? MainWindow::tr("Favourite") : MainWindow::tr("Not a favourite"));
+}
+
+} // namespace
+
 void MainWindow::buildLibraryPanel()
 {
     auto *content = new QWidget;
@@ -407,21 +447,54 @@ void MainWindow::buildLibraryPanel()
     librarySearch_->setPlaceholderText(tr("Search by voice or file name"));
     librarySearch_->setClearButtonEnabled(true);
     layout->addWidget(librarySearch_);
+    onlyFavourites_ = new QCheckBox(tr("Favourites onl&y"));
+    onlyFavourites_->setObjectName("onlyFavourites");
+    layout->addWidget(onlyFavourites_);
+    connect(onlyFavourites_, &QCheckBox::toggled, this, &MainWindow::showLibrary);
     libraryList_ = new QTreeWidget;
     libraryList_->setObjectName("libraryVoices");
     libraryList_->setAccessibleName(tr("Voices in the library"));
-    libraryList_->setHeaderLabels({tr("Voice"), tr("From")});
+    libraryList_->setHeaderLabels({tr("Voice"), tr("From"), QString(QChar(0x2605))});
+    libraryList_->headerItem()->setToolTip(FavouriteColumn, tr("Favourites"));
+    auto *header = libraryList_->header();
+    header->setStretchLastSection(false);
+    header->moveSection(FavouriteColumn, 0);
+    header->setSectionResizeMode(FavouriteColumn, QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(SourceColumn, QHeaderView::Stretch);
+    libraryList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     libraryList_->setRootIsDecorated(false);
     libraryList_->setUniformRowHeights(true);
     layout->addWidget(libraryList_);
     libraryCount_ = new QLabel;
     libraryCount_->setObjectName("libraryCount");
     layout->addWidget(libraryCount_);
+    addVoice_ = new QPushButton(tr("Add voice to li&brary"));
+    addVoice_->setObjectName("addToLibrary");
+    addVoice_->setToolTip(tr("Adds the voice in the window"));
+    connect(addVoice_, &QPushButton::clicked, this, &MainWindow::addToLibrary);
+    layout->addWidget(addVoice_);
+    favourite_ = new QPushButton(tr("Fa&vourite"));
+    favourite_->setObjectName("favourite");
+    favourite_->setToolTip(tr("Marks or unmarks the selected voices as favourites"));
+    connect(favourite_, &QPushButton::clicked, this, [this] { toggleFavourites(libraryList_->selectedItems()); });
+    deleteVoices_ = new QPushButton(tr("Dele&te..."));
+    deleteVoices_->setObjectName("deleteVoices");
+    deleteVoices_->setToolTip(tr("Deletes the selected voices from the library"));
+    connect(deleteVoices_, &QPushButton::clicked, this, &MainWindow::deleteLibraryVoices);
+    connect(new QShortcut(QKeySequence::Delete, libraryList_, nullptr, nullptr, Qt::WidgetShortcut),
+            &QShortcut::activated, this, &MainWindow::deleteLibraryVoices);
+    connect(libraryList_, &QTreeWidget::itemSelectionChanged, this, &MainWindow::updateLibraryButtons);
+    auto *selectedRow = new QHBoxLayout;
+    selectedRow->addWidget(favourite_);
+    selectedRow->addWidget(deleteVoices_);
+    layout->addLayout(selectedRow);
     auto *files = new QPushButton(tr("Import fi&les..."));
     auto *folder = new QPushButton(tr("Import fol&der..."));
     folder->setToolTip(tr("Imports all .syx files in a folder and its subfolders"));
-    layout->addWidget(files);
-    layout->addWidget(folder);
+    auto *importRow = new QHBoxLayout;
+    importRow->addWidget(files);
+    importRow->addWidget(folder);
+    layout->addLayout(importRow);
     connect(files, &QPushButton::clicked, this, [this] {
         importVoices(QFileDialog::getOpenFileNames(this, tr("Import voices"), directory_,
                                                    tr("SysEx files (*.syx);;All files (*)")));
@@ -432,11 +505,18 @@ void MainWindow::buildLibraryPanel()
     });
     connect(librarySearch_, &QLineEdit::textChanged, this, &MainWindow::showLibrary);
     connect(librarySearch_, &QLineEdit::returnPressed, librarySearch_, &QWidget::clearFocus);
-    const auto load = [this](const QTreeWidgetItem *item) {
-        loadLibraryVoice(item->data(0, Qt::UserRole).toLongLong());
-    };
-    connect(libraryList_, &QTreeWidget::itemClicked, this, load);
-    connect(libraryList_, &QTreeWidget::itemActivated, this, load); // Enter
+    connect(libraryList_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item, int column) {
+        if (QGuiApplication::keyboardModifiers() & (Qt::ControlModifier | Qt::ShiftModifier))
+            return; // selecting several
+        if (column != FavouriteColumn)
+            return loadLibraryVoice(libraryId(item));
+        toggleFavourites({item});
+        libraryList_->setCurrentItem(item, VoiceColumn); // so that Enter loads it
+    });
+    connect(libraryList_, &QTreeWidget::itemActivated, this, [this](const QTreeWidgetItem *item, int column) {
+        if (column != FavouriteColumn) // Enter, or a double click
+            loadLibraryVoice(libraryId(item));
+    });
 
     libraryPanel_ = new QDockWidget(tr("Library"));
     libraryPanel_->setObjectName("libraryPanel");
@@ -455,6 +535,7 @@ void MainWindow::openLibrary(const QString &path)
 {
     try
     {
+        library_.reset();
         library_ = std::make_unique<VoiceLibrary>(path, device_);
         libraryPanel_->toggleViewAction()->setEnabled(true);
         showLibrary();
@@ -466,31 +547,39 @@ void MainWindow::openLibrary(const QString &path)
         message_->setText(
             tr("Cannot open %1. %2").arg(QDir::toNativeSeparators(path), QString::fromStdString(e.what())));
     }
+    updateLibraryButtons();
 }
 
-// Lists what matches the search.
+// Lists what matches the search. Voices that stay in the list stay selected.
 void MainWindow::showLibrary()
 {
     if (!library_)
         return;
     try
     {
-        const auto found = library_->find(librarySearch_->text());
+        const auto found = library_->find(librarySearch_->text(), onlyFavourites_->isChecked());
+        QSet<qint64> selected;
+        for (const auto *item : libraryList_->selectedItems())
+            selected << libraryId(item);
         QList<QTreeWidgetItem *> items;
         for (const auto &e : found)
         {
-            auto from = QFileInfo(e.path).completeBaseName();
+            auto from = e.path.isEmpty() ? tr("(added)") : QFileInfo(e.path).completeBaseName();
             if (e.position > 0)
                 from += QString(" %1").arg(e.position, 2, 10, QChar('0'));
             auto *item = new QTreeWidgetItem({e.name.isEmpty() ? tr("(no name)") : e.name, from});
-            item->setData(0, Qt::UserRole, e.id);
-            item->setToolTip(1, QDir::toNativeSeparators(e.path));
+            item->setData(VoiceColumn, Qt::UserRole, e.id);
+            item->setToolTip(SourceColumn, QDir::toNativeSeparators(e.path));
+            markFavourite(item, e.favourite);
             items << item;
         }
         libraryList_->clear();
         libraryList_->addTopLevelItems(items);
+        for (auto *item : items)
+            if (selected.contains(libraryId(item)))
+                item->setSelected(true);
         const int all = library_->count();
-        libraryCount_->setText(all == 0 ? tr("The library is empty. Import some files.")
+        libraryCount_->setText(all == 0 ? tr("The library is empty. Import files or add voices.")
                                         : tr("%1 of %2 voices").arg(items.size()).arg(all));
     } catch (const std::exception &e)
     {
@@ -523,6 +612,101 @@ void MainWindow::importVoices(const QStringList &paths)
     }
     QGuiApplication::restoreOverrideCursor();
     showLibrary();
+}
+
+void MainWindow::addToLibrary()
+{
+    if (!library_ || !editor_.patch() || busy_)
+        return;
+    if (name_->isModified()) // a menu does not end editing the name
+        editor_.setName(name_->text().toStdString());
+    const auto voice = *editor_.patch();
+    if (const auto damaged = countOutOfRange(voice); damaged > 0)
+    {
+        message_->setText(
+            tr("%1 was not added to the library because it contains invalid values.").arg(displayName(voice)));
+        return;
+    }
+    try
+    {
+        const auto added = library_->add(voice);
+        const bool sameName = added.name == QString::fromStdString(printable(voice.name())).trimmed();
+        if (added.isNew)
+            message_->setText(tr("Added %1 to the library.").arg(displayName(voice)));
+        else if (sameName)
+            message_->setText(tr("%1 is in the library already.").arg(displayName(voice)));
+        else
+            message_->setText(tr("This sound is in the library already, as \"%1\".").arg(added.name));
+        // The library keeps the changes. A file or the bank would still be without them.
+        if (sameName && home_ < 0 && file_.isEmpty())
+            editor_.undoStack().setClean();
+        showLibrary();
+        libraryList_->clearSelection();
+        for (int i = 0; i < libraryList_->topLevelItemCount(); ++i)
+            if (auto *item = libraryList_->topLevelItem(i); libraryId(item) == added.id)
+            {
+                libraryList_->setCurrentItem(item);
+                libraryList_->scrollToItem(item);
+            }
+    } catch (const std::exception &e)
+    {
+        message_->setText(tr("Nothing was added. %1").arg(QString::fromStdString(e.what())));
+    }
+}
+
+// Marks them all, or unmarks them if all are marked. An unmarked voice stays in the list
+// of favourites until that is shown anew, so that a mistake is easy to correct.
+void MainWindow::toggleFavourites(const QList<QTreeWidgetItem *> &items)
+{
+    if (!library_ || items.isEmpty())
+        return;
+    const bool favourite = !std::all_of(items.begin(), items.end(), isFavourite);
+    QList<qint64> ids;
+    for (const auto *item : items)
+        ids << libraryId(item);
+    try
+    {
+        library_->setFavourite(ids, favourite);
+        for (auto *item : items)
+            markFavourite(item, favourite);
+    } catch (const std::exception &e)
+    {
+        message_->setText(QString::fromStdString(e.what()));
+    }
+}
+
+void MainWindow::deleteLibraryVoices()
+{
+    const auto items = libraryList_->selectedItems();
+    if (!library_ || busy_ || items.isEmpty())
+        return;
+    const auto what =
+        items.size() == 1 ? QString("\"%1\"").arg(items.front()->text(VoiceColumn)) : tr("%1 voices").arg(items.size());
+    QList<qint64> ids;
+    for (const auto *item : items)
+        ids << libraryId(item);
+    if (!askToDelete(
+            tr("Delete %1 from the library? This cannot be undone. Files and the synth are not changed.").arg(what)))
+        return;
+    try
+    {
+        library_->remove(ids);
+        message_->setText(tr("Deleted %1 from the library.").arg(what));
+    } catch (const std::exception &e)
+    {
+        message_->setText(tr("Nothing was deleted. %1").arg(QString::fromStdString(e.what())));
+    }
+    showLibrary();
+}
+
+void MainWindow::updateLibraryButtons()
+{
+    const bool canAdd = library_ && editor_.patch() && !busy_;
+    addVoice_->setEnabled(canAdd);
+    addToLibrary_->setEnabled(canAdd);
+    const bool selected = library_ && !libraryList_->selectedItems().isEmpty();
+    favourite_->setEnabled(selected);
+    deleteVoices_->setEnabled(selected);
 }
 
 void MainWindow::loadLibraryVoice(qint64 id)
@@ -690,6 +874,8 @@ void MainWindow::buildMenus()
     open_ = file->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::chooseFileToOpen);
     save_ = file->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::save);
     saveAs_ = file->addAction(tr("Save &As..."), QKeySequence("Ctrl+Shift+S"), this, &MainWindow::saveAs);
+    addToLibrary_ = file->addAction(tr("Add to &Library"), this, &MainWindow::addToLibrary);
+    addToLibrary_->setObjectName("addToLibraryAction");
     file->addSeparator();
     file->addAction(tr("E&xit"), this, &QWidget::close);
 
@@ -904,6 +1090,7 @@ void MainWindow::setState(bool busy, bool live)
     selectBar_->setEnabled(!busy);
     bankPanel_->widget()->setEnabled(!busy);
     libraryPanel_->widget()->setEnabled(!busy);
+    updateLibraryButtons();
     updateBankPanel();
     save_->setEnabled(voice);
     saveAs_->setEnabled(voice);

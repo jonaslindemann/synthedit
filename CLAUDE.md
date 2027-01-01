@@ -29,7 +29,9 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Loading presets into the bank list ("Load into") works on the real TX81Z.
 - Voice library (UI): imports files and folders, searches by name, loads voices. Works on the
   real TX81Z.
-- Missing: tags, favourites and deleting in the library, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
+- Adding the window's voice to the library, favourites and deleting work with the
+  real TX81Z.
+- Missing: tags and renaming in the library, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
 
@@ -94,7 +96,7 @@ depend only on `core`.
   reassembly keeps active-sensing bytes that arrive inside a split message.
 - Library: SQLite, no synth-specific code. A voice is identified by its data without
   the name; every file it was found in is noted. Voices with impossible values are left
-  out. Change `kVersion` and add a migration when changing the tables.
+  out. Adding a sound the library has changes nothing. Change `kVersion` and add a migration when changing the tables.
 
 - The UI is "live" while the synth is known to hold the window's voice; only then
   are edits sent. A failure ends that but keeps the voice in the window.
@@ -165,6 +167,6 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-Organising the library: tags, favourites, deleting. The TX81Z is connected through the
+Organising the library: tags. The TX81Z is connected through the
 WIDI Uhost. `.syx` files are ignored by git; the factory banks are in `assets/banks/`
 on the developer's computer only.

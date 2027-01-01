@@ -12,7 +12,7 @@ using namespace synth;
 
 namespace {
 
-constexpr int kVersion = 1;
+constexpr int kVersion = 2;
 
 [[noreturn]] void fail(const QSqlError &error)
 {
@@ -41,6 +41,13 @@ QByteArray toBytes(const Patch &voice)
         all.append(reinterpret_cast<const char *>(bytes.data()), static_cast<qsizetype>(bytes.size()));
     }
     return all;
+}
+
+QByteArray soundOf(const Patch &voice)
+{
+    auto nameless = voice;
+    nameless.setName("");
+    return toBytes(nameless);
 }
 
 } // namespace
@@ -80,28 +87,45 @@ void VoiceLibrary::createTables()
         return;
     if (version > kVersion)
         throw std::runtime_error("voice library: made by a newer version of this program");
+    transaction([&] {
+        if (version < 1)
+        {
+            // sound: data without the name, to recognise the same voice under another name.
+            run(db_, "CREATE TABLE voices (id INTEGER PRIMARY KEY, device TEXT NOT NULL, name TEXT NOT NULL,"
+                     " data BLOB NOT NULL, sound BLOB NOT NULL, UNIQUE (device, sound))");
+            // Where it was found, and the name it had there. path: empty if in no file.
+            run(db_, "CREATE TABLE sources (id INTEGER PRIMARY KEY, voice INTEGER NOT NULL REFERENCES voices"
+                     " ON DELETE CASCADE, path TEXT NOT NULL, file TEXT NOT NULL, position INTEGER NOT NULL,"
+                     " name TEXT NOT NULL, UNIQUE (voice, path, position))");
+        }
+        run(db_, "ALTER TABLE voices ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0");
+        run(db_, QString("PRAGMA user_version = %1").arg(kVersion));
+    });
+}
+
+// Does all of the work or nothing.
+void VoiceLibrary::transaction(const std::function<void()> &work)
+{
     if (!db_.transaction())
         fail(db_.lastError());
-    // sound: data without the name, to recognise the same voice under another name.
-    run(db_, "CREATE TABLE voices (id INTEGER PRIMARY KEY, device TEXT NOT NULL, name TEXT NOT NULL,"
-             " data BLOB NOT NULL, sound BLOB NOT NULL, UNIQUE (device, sound))");
-    // Where it was found, and the name it had there.
-    run(db_, "CREATE TABLE sources (id INTEGER PRIMARY KEY, voice INTEGER NOT NULL REFERENCES voices ON DELETE CASCADE,"
-             " path TEXT NOT NULL, file TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL,"
-             " UNIQUE (voice, path, position))");
-    run(db_, QString("PRAGMA user_version = %1").arg(kVersion));
-    if (!db_.commit())
-        fail(db_.lastError());
+    try
+    {
+        work();
+        if (!db_.commit())
+            fail(db_.lastError());
+    } catch (...)
+    {
+        db_.rollback();
+        throw;
+    }
 }
 
 // Returns false if the library has this sound already; the source is noted all the same.
-bool VoiceLibrary::add(const Patch &voice, const QString &path, int position)
+bool VoiceLibrary::insert(const Patch &voice, const QString &path, int position)
 {
     const auto device = QString::fromStdString(device_->id);
     const auto name = QString::fromStdString(printable(voice.name())).trimmed();
-    auto nameless = voice;
-    nameless.setName("");
-    const auto sound = toBytes(nameless);
+    const auto sound = soundOf(voice);
     const bool isNew = run(db_, "INSERT OR IGNORE INTO voices (device, name, data, sound) VALUES (?, ?, ?, ?)",
                            {device, name.isNull() ? QString("") : name, toBytes(voice), sound})
                            .numRowsAffected() > 0;
@@ -129,10 +153,7 @@ VoiceLibrary::Imported VoiceLibrary::import(const QStringList &paths, const Driv
     files.sort(Qt::CaseInsensitive);
 
     Imported result;
-    if (!db_.transaction())
-        fail(db_.lastError());
-    try
-    {
+    transaction([&] {
         for (const auto &path : files)
         {
             std::vector<Patch> voices;
@@ -154,27 +175,62 @@ VoiceLibrary::Imported VoiceLibrary::import(const QStringList &paths, const Driv
             {
                 if (countOutOfRange(voices[i]) > 0)
                     ++result.damaged;
-                else if (add(voices[i], path, voices.size() == 1 ? 0 : static_cast<int>(i) + 1))
+                else if (insert(voices[i], path, voices.size() == 1 ? 0 : static_cast<int>(i) + 1))
                     ++result.added;
                 else
                     ++result.known;
             }
         }
-        if (!db_.commit())
-            fail(db_.lastError());
-    } catch (...)
-    {
-        db_.rollback();
-        throw;
-    }
+    });
     return result;
 }
 
-std::vector<VoiceLibrary::Entry> VoiceLibrary::find(const QString &words) const
+VoiceLibrary::Added VoiceLibrary::add(const Patch &voice)
 {
-    QString sql = "SELECT v.id, v.name, s.path, s.position FROM voices v LEFT JOIN sources s"
+    if (countOutOfRange(voice) > 0)
+        throw std::runtime_error("voice library: the voice contains invalid values");
+    Added result;
+    transaction([&] {
+        const auto find = [&] {
+            auto query = run(db_, "SELECT id, name FROM voices WHERE device = ? AND sound = ?",
+                             {QString::fromStdString(device_->id), soundOf(voice)});
+            if (!query.next())
+                return false;
+            result.id = query.value(0).toLongLong();
+            result.name = query.value(1).toString();
+            return true;
+        };
+        if (find())
+            return;
+        result.isNew = insert(voice, "", 0);
+        find();
+    });
+    return result;
+}
+
+void VoiceLibrary::setFavourite(const QList<qint64> &ids, bool favourite)
+{
+    transaction([&] {
+        for (const auto id : ids)
+            run(db_, "UPDATE voices SET favourite = ? WHERE id = ?", {favourite ? 1 : 0, id});
+    });
+}
+
+void VoiceLibrary::remove(const QList<qint64> &ids)
+{
+    transaction([&] {
+        for (const auto id : ids)
+            run(db_, "DELETE FROM voices WHERE id = ?", {id}); // and its sources
+    });
+}
+
+std::vector<VoiceLibrary::Entry> VoiceLibrary::find(const QString &words, bool onlyFavourites) const
+{
+    QString sql = "SELECT v.id, v.name, v.favourite, s.path, s.position FROM voices v LEFT JOIN sources s"
                   " ON s.id = (SELECT MIN(id) FROM sources WHERE voice = v.id) WHERE v.device = ?";
     QVariantList values{QString::fromStdString(device_->id)};
+    if (onlyFavourites)
+        sql += " AND v.favourite";
     for (auto word : words.split(' ', Qt::SkipEmptyParts))
     {
         word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
@@ -186,8 +242,8 @@ std::vector<VoiceLibrary::Entry> VoiceLibrary::find(const QString &words) const
     auto query = run(db_, sql + " ORDER BY v.name COLLATE NOCASE, v.id", values);
     std::vector<Entry> found;
     while (query.next())
-        found.push_back({query.value(0).toLongLong(), query.value(1).toString(), query.value(2).toString(),
-                         query.value(3).toInt()});
+        found.push_back({query.value(0).toLongLong(), query.value(1).toString(), query.value(2).toBool(),
+                         query.value(3).toString(), query.value(4).toInt()});
     return found;
 }
 
