@@ -21,6 +21,7 @@
 #include <QScrollArea>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
@@ -586,6 +587,48 @@ void markFavourite(QTreeWidgetItem *item, bool favourite)
                   favourite ? MainWindow::tr("Favourite") : MainWindow::tr("Not a favourite"));
 }
 
+// Edits a name in the list, with the synth's limits.
+class NameDelegate : public QStyledItemDelegate {
+public:
+    NameDelegate(QObject *parent, int length, std::function<void(const QModelIndex &, const QString &)> rename)
+        : QStyledItemDelegate(parent), length_(length), rename_(std::move(rename))
+    {}
+
+    QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &, const QModelIndex &) const override
+    {
+        auto *edit = new QLineEdit(parent);
+        edit->setObjectName("renameEdit");
+        edit->setAccessibleName(MainWindow::tr("Voice name"));
+        edit->setMaxLength(length_);
+        edit->setValidator(new QRegularExpressionValidator(QRegularExpression("[ -~]*"), edit)); // ASCII
+        return edit;
+    }
+    void setModelData(QWidget *editor, QAbstractItemModel *, const QModelIndex &index) const override
+    {
+        // Also arrives here if nothing was typed.
+        if (const auto *edit = qobject_cast<QLineEdit *>(editor); edit && edit->isModified())
+            rename_(index, edit->text());
+    }
+
+protected:
+    // Tab finishes, like Enter. Otherwise the next column would be edited.
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (event->type() == QEvent::KeyPress)
+            if (const int key = static_cast<QKeyEvent *>(event)->key(); key == Qt::Key_Tab || key == Qt::Key_Backtab)
+            {
+                QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                QStyledItemDelegate::eventFilter(object, &enter);
+                return true;
+            }
+        return QStyledItemDelegate::eventFilter(object, event);
+    }
+
+private:
+    int length_;
+    std::function<void(const QModelIndex &, const QString &)> rename_;
+};
+
 } // namespace
 
 QWidget *MainWindow::buildLibraryTab()
@@ -601,7 +644,7 @@ QWidget *MainWindow::buildLibraryTab()
     onlyFavourites_->setObjectName("onlyFavourites");
     auto *head = new QHBoxLayout;
     head->addWidget(onlyFavourites_, 1);
-    head->addWidget(moreButton({importFiles_, importFolder_, favourite_, deleteVoices_}));
+    head->addWidget(moreButton({importFiles_, importFolder_, favourite_, renameVoice_, deleteVoices_}));
     layout->addLayout(head);
     connect(onlyFavourites_, &QCheckBox::toggled, this, &MainWindow::showLibrary);
     libraryList_ = new QTreeWidget;
@@ -621,7 +664,19 @@ QWidget *MainWindow::buildLibraryTab()
     libraryCount_ = new QLabel;
     libraryCount_->setObjectName("libraryCount");
     layout->addWidget(libraryCount_);
-    libraryList_->addActions({favourite_, deleteVoices_});
+    libraryList_->addActions({favourite_, renameVoice_, deleteVoices_});
+    libraryList_->setEditTriggers(QAbstractItemView::NoEditTriggers); // clicks load voices
+    libraryList_->setItemDelegateForColumn(
+        VoiceColumn, new NameDelegate(libraryList_, static_cast<int>(device_->patchName.length),
+                                      [this](const QModelIndex &index, const QString &name) {
+                                          renameLibraryVoice(libraryList_->topLevelItem(index.row()), name);
+                                      }));
+    connect(renameVoice_, &QAction::triggered, this, [this] {
+        showTab(libraryTab_);
+        auto *item = libraryList_->selectedItems().value(0);
+        libraryList_->scrollToItem(item);
+        libraryList_->editItem(item, VoiceColumn);
+    });
     libraryList_->setContextMenuPolicy(Qt::ActionsContextMenu);
     connect(favourite_, &QAction::triggered, this, [this] { toggleFavourites(libraryList_->selectedItems()); });
     connect(deleteVoices_, &QAction::triggered, this, &MainWindow::deleteLibraryVoices);
@@ -691,6 +746,7 @@ void MainWindow::showLibrary()
             auto *item = new QTreeWidgetItem({e.name.isEmpty() ? tr("(no name)") : e.name, from});
             item->setData(VoiceColumn, Qt::UserRole, e.id);
             item->setToolTip(SourceColumn, QDir::toNativeSeparators(e.path));
+            item->setFlags(item->flags() | Qt::ItemIsEditable);
             markFavourite(item, e.favourite);
             items << item;
         }
@@ -759,7 +815,8 @@ void MainWindow::addToLibrary()
         else if (sameName)
             message_->show(tr("%1 is in the library already.").arg(displayName(voice)));
         else
-            message_->show(tr("This sound is in the library already, as \"%1\".").arg(added.name));
+            message_->show(tr("This sound is in the library already, as \"%1\". Press F2 in the list to rename it.")
+                               .arg(added.name));
         // The library keeps the changes. A file or the bank would still be without them.
         if (sameName && home_ < 0 && file_.isEmpty())
             editor_.undoStack().setClean();
@@ -798,6 +855,25 @@ void MainWindow::toggleFavourites(const QList<QTreeWidgetItem *> &items)
     }
 }
 
+// The voice stays where it is until the list is shown anew, so that it does not disappear from
+// view. The voice in the window is a copy and keeps its name.
+void MainWindow::renameLibraryVoice(QTreeWidgetItem *item, const QString &name)
+{
+    if (!library_ || !item)
+        return;
+    if (name.trimmed().isEmpty())
+        return message_->showProblem(tr("The voice was not renamed, because it needs a name."));
+    try
+    {
+        const auto old = item->text(VoiceColumn);
+        item->setText(VoiceColumn, library_->rename(libraryId(item), name));
+        message_->show(tr("Renamed %1 to %2 in the library.").arg(old, item->text(VoiceColumn)));
+    } catch (const std::exception &e)
+    {
+        message_->showProblem(tr("The voice was not renamed. %1").arg(QString::fromStdString(e.what())));
+    }
+}
+
 void MainWindow::deleteLibraryVoices()
 {
     const auto items = libraryList_->selectedItems();
@@ -829,6 +905,7 @@ void MainWindow::updateLibraryButtons()
     importFolder_->setEnabled(library_ && !busy_);
     const bool selected = library_ && !libraryList_->selectedItems().isEmpty();
     favourite_->setEnabled(selected);
+    renameVoice_->setEnabled(library_ && libraryList_->selectedItems().size() == 1);
     deleteVoices_->setEnabled(selected);
 }
 
@@ -1050,6 +1127,10 @@ void MainWindow::buildMenus()
     edit->addSeparator();
     favourite_ = edit->addAction(tr("Mark as &favourite, or unmark"));
     favourite_->setObjectName("favourite");
+    renameVoice_ = edit->addAction(tr("Re&name in library"));
+    renameVoice_->setObjectName("renameVoice");
+    renameVoice_->setShortcut(Qt::Key_F2);
+    renameVoice_->setShortcutContext(Qt::WidgetShortcut); // only in the list
     deleteVoices_ = edit->addAction(tr("&Delete from library..."));
     deleteVoices_->setObjectName("deleteVoices");
 

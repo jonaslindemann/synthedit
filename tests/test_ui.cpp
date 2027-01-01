@@ -1285,6 +1285,47 @@ private slots:
         QVERIFY(!remove->isEnabled());
         only->setChecked(false);
 
+        // Renaming in the list, which neither loads the voice nor changes the one in the window.
+        auto *renaming = action("renameVoice");
+        list->clearSelection();
+        QVERIFY(!renaming->isEnabled());
+        click(1, 0);
+        QCOMPARE(voice(), "Beta");
+        click(2, 0, Qt::ControlModifier);
+        QVERIFY(!renaming->isEnabled()); // one at a time
+        click(0, 0);
+        const auto type = [&](const QString &text, Qt::Key end) {
+            list->setFocus();
+            QTest::keyClick(list, Qt::Key_F2);
+            auto *edit = list->findChild<QLineEdit *>("renameEdit");
+            QVERIFY(edit);
+            QCOMPARE(edit->selectedText(), edit->text());
+            QTest::keyClicks(edit, text);
+            if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+                QVERIFY(window_->grab().save(shot + "rename.png"));
+            QTest::keyClick(edit, end);
+            QTRY_VERIFY(!list->findChild<QLineEdit *>("renameEdit"));
+        };
+        type("Zeta voice too long", Qt::Key_Return);
+        QCOMPARE(names(), (QStringList{"Zeta voice", "Beta", "Gamma"}));
+        QCOMPARE(message(), "Renamed Alpha to Zeta voice in the library.");
+        QCOMPARE(voice(), "Alpha");
+        QVERIFY(!window_->isWindowModified());
+        type("Nothing", Qt::Key_Escape);
+        QCOMPARE(names().front(), "Zeta voice");
+        type(" ", Qt::Key_Return);
+        QCOMPARE(names().front(), "Zeta voice");
+        QVERIFY(message().contains("needs a name"));
+        only->setChecked(true); // shown anew, in order
+        only->setChecked(false);
+        QCOMPARE(names(), (QStringList{"Beta", "Gamma", "Zeta voice"}));
+        click(2, 0);
+        QCOMPARE(voice(), "Zeta voice");
+        type("Alpha", Qt::Key_Tab);
+        only->setChecked(true);
+        only->setChecked(false);
+        QCOMPARE(names(), (QStringList{"Alpha", "Beta", "Gamma"}));
+
         // Deleting, only after a yes.
         click(0, 0);
         QCOMPARE(voice(), "Alpha");

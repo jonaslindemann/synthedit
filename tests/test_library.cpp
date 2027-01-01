@@ -136,6 +136,20 @@ private slots:
         QCOMPARE(library.import({dir_->filePath("files")}, makeDriver_).known, 1);
         QCOMPARE(names(library.find("file", true)), QStringList{"Mine"});
 
+        // A new name, also in the data, but the sound is still recognised.
+        QCOMPARE(library.rename(mine.id, "  Renamed voice "), "Renamed vo");
+        QVERIFY(differences(library.voice(mine.id), voice("Renamed vo", 7)).empty());
+        QCOMPARE(names(library.find("renamed", true)), QStringList{"Renamed vo"});
+        QCOMPARE(names(library.find("file")), QStringList{"Renamed vo"}); // by its name in a file
+        QVERIFY(library.find("mine").size() == 1);                        // by the file's name
+        QCOMPARE(library.import({dir_->filePath("files")}, makeDriver_).known, 1);
+        QCOMPARE(library.add(voice("Mine", 7)).name, "Renamed vo");
+        library.rename(second.id, "2nd");
+        QVERIFY(library.find("second").empty());
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, library.rename(mine.id, " "));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, library.rename(999, "x"));
+        QCOMPARE(names(library.find("")), (QStringList{"2nd", "Renamed vo", "Third"}));
+
         library.remove({mine.id, second.id});
         QCOMPARE(names(library.find("")), QStringList{"Third"});
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, library.voice(mine.id));

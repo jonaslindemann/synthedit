@@ -216,6 +216,20 @@ void VoiceLibrary::setFavourite(const QList<qint64> &ids, bool favourite)
     });
 }
 
+QString VoiceLibrary::rename(qint64 id, const QString &name)
+{
+    auto renamed = voice(id);
+    renamed.setName(name.trimmed().toStdString());
+    const auto stored = QString::fromStdString(printable(renamed.name())).trimmed();
+    if (stored.isEmpty())
+        throw std::runtime_error("voice library: a voice needs a name");
+    transaction([&] {
+        run(db_, "UPDATE voices SET name = ?, data = ? WHERE id = ?", {stored, toBytes(renamed), id});
+        run(db_, "UPDATE sources SET name = ? WHERE voice = ? AND path = ''", {stored, id}); // in no file
+    });
+    return stored;
+}
+
 void VoiceLibrary::remove(const QList<qint64> &ids)
 {
     transaction([&] {

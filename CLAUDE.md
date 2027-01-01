@@ -34,7 +34,8 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - FM editor page (drawn algorithm, draggable envelope) and the tabbed side panel: tested
   against the simulated synth; no result from the real one noted yet.
 - Compare (A/B) is tested only against the simulated synth.
-- Missing: tags and renaming in the library, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
+- Renaming in the library is tested automatically only; it does not involve the synth.
+- Missing: TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
 
@@ -102,7 +103,8 @@ depend only on `core`.
   reassembly keeps active-sensing bytes that arrive inside a split message.
 - Library: SQLite, no synth-specific code. A voice is identified by its data without
   the name; every file it was found in is noted. Voices with impossible values are left
-  out. Adding a sound the library has changes nothing. Change `kVersion` and add a migration when changing the tables.
+  out. Adding a sound the library has changes nothing. Renaming changes the library only, not
+  files, the synth or the voice in the window. No tags: the user does not want them. Change `kVersion` and add a migration when changing the tables.
 
 - Window layout: one row on top (voice name, Save menu, read, send, MIDI button), one side
   panel with the tabs Bank, Presets and Library, then the editor and keyboard, and messages in
@@ -190,6 +192,6 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-Tags and renaming in the library. The TX81Z is connected through the
+Not decided: TX81Z performances or the JV-1080/2080 driver. The TX81Z is connected through the
 WIDI Uhost. `.syx` files are ignored by git; the factory banks are in `assets/banks/`
 on the developer's computer only.

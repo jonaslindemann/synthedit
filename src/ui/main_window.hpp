@@ -129,7 +129,7 @@ private:
     QLabel *libraryCount_;
     QCheckBox *onlyFavourites_;
     QAction *addToLibrary_;
-    QAction *favourite_, *deleteVoices_, *importFiles_, *importFolder_;
+    QAction *favourite_, *renameVoice_, *deleteVoices_, *importFiles_, *importFolder_;
     QMenu *viewMenu_;
     QAction *open_, *save_, *saveAs_;
     QString file_;      // empty: the voice has no file yet
@@ -160,6 +160,7 @@ private:
     void loadLibraryVoice(qint64 id);
     void toggleFavourites(const QList<QTreeWidgetItem *> &items);
     void deleteLibraryVoices();
+    void renameLibraryVoice(QTreeWidgetItem *item, const QString &name);
     void updateLibraryButtons();
     QWidget *buildPages();
     QWidget *buildKeyboard();

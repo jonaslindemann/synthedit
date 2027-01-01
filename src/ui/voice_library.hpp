@@ -35,6 +35,9 @@ public:
     // Adds a voice that is in no file. Refuses impossible values.
     Added add(const synth::Patch &voice);
     void setFavourite(const QList<qint64> &ids, bool favourite);
+    // Returns the name as stored: without characters that the synth does not have. Files keep
+    // their names, and the voice is still found by those.
+    QString rename(qint64 id, const QString &name);
     void remove(const QList<qint64> &ids);
 
     struct Entry {
