@@ -1,6 +1,7 @@
 #include "main_window.hpp"
 
 #include <QActionGroup>
+#include <QApplication>
 #include <QCloseEvent>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -98,6 +99,8 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     setCentralWidget(central);
     buildVoicesPanel();
 
+    buildController();
+
     connect(&editor_, &PatchEditor::loaded, this, [this] {
         loaded_ = editor_.patch();
         showPatch(*loaded_);
@@ -127,6 +130,8 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
             QMetaObject::invokeMethod(worker_, [w = worker_, patch = *editor_.patch()] { w->queueVoice(patch); });
     });
     connect(&editor_.undoStack(), &QUndoStack::cleanChanged, this, &MainWindow::updateTitle);
+    connect(&editor_.undoStack(), &QUndoStack::canUndoChanged, this, &MainWindow::updateController);
+    connect(&editor_.undoStack(), &QUndoStack::canRedoChanged, this, &MainWindow::updateController);
 
     askToSave = [this] {
         const auto answer =
@@ -273,6 +278,7 @@ MainWindow::~MainWindow()
     // The undo stack reports changes even while it is destroyed, after members
     // that updateTitle needs.
     editor_.undoStack().disconnect(this);
+    controllerPort_.reset(); // gives the controller back to the user
     keyboard_->releaseAll();
     // Let the last edits reach the synth before the port closes.
     QMetaObject::invokeMethod(worker_, [w = worker_] { w->flush(); }, Qt::BlockingQueuedConnection);
@@ -303,6 +309,16 @@ void MainWindow::buildMidiDialog()
     form->addRow(tr("&Input, from the synth:"), in_);
     form->addRow(tr("&Output, to the synth:"), out_);
     form->addRow(tr("&Channel:"), channel_);
+    if (backend_.openRaw && device_->driver == "yamaha4op")
+    {
+        controllerOn_ = new QCheckBox(tr("&Use Launch Control XL 3"));
+        controllerOn_->setObjectName("controllerOn");
+        controllerOn_->setToolTip(tr("Its knobs, faders and buttons then edit the voice. Other programs cannot use\n"
+                                     "its DAW mode at the same time. Your own custom modes are not changed."));
+        controllerStatus_ = new QLabel;
+        controllerStatus_->setObjectName("controllerStatus");
+        form->addRow(controllerOn_, controllerStatus_);
+    }
     auto *refresh = new QPushButton(tr("Look for ports again"));
     refresh->setObjectName("refresh");
     refresh->setAutoDefault(false);
@@ -311,6 +327,94 @@ void MainWindow::buildMidiDialog()
     buttons->addButton(refresh, QDialogButtonBox::ResetRole);
     connect(buttons, &QDialogButtonBox::rejected, midiDialog_, &QDialog::accept);
     form->addRow(buttons);
+}
+
+void MainWindow::buildController()
+{
+    if (!controllerOn_ || !fmPage_)
+        return;
+    controller_ = new FmController(*device_, this);
+    connect(controllerOn_, &QCheckBox::toggled, this, &MainWindow::connectController);
+    connect(controller_, &FmController::activeChanged, this, [this](bool active) {
+        if (controllerPort_)
+            controllerStatus_->setText(active ? tr("Connected") : tr("Connected, in a custom mode"));
+    });
+    connect(controller_, &FmController::send, this, [this](int key, const Bytes &message) {
+        if (controllerPort_)
+            controllerPort_->send(key, message);
+    });
+    // Not behind a question or a file dialog.
+    const auto free = [] { return !QApplication::activeModalWidget() && !QApplication::activePopupWidget(); };
+    connect(controller_, &FmController::edited, this, [this, free](int index, int raw, int gesture) {
+        if (free())
+            editor_.setValue(index, raw, gesture);
+    });
+    connect(controller_, &FmController::operatorSelected, fmPage_, &FmPage::select);
+    connect(fmPage_, &FmPage::selected, controller_, &FmController::setOperator);
+    const auto command = [this, free](auto signal, auto slot) {
+        connect(controller_, signal, this, [free, slot] {
+            if (free())
+                slot();
+        });
+    };
+    command(&FmController::compareClicked, [this] { setComparing(!comparing_); });
+    command(&FmController::undoClicked, [this] { editor_.undoStack().undo(); });
+    command(&FmController::redoClicked, [this] { editor_.undoStack().redo(); });
+    command(&FmController::readClicked, [this] { readVoice(); });
+}
+
+void MainWindow::connectController(bool on)
+{
+    controllerPort_.reset();
+    controller_->stop();
+    controllerStatus_->clear();
+    if (!on)
+        return;
+    const auto [in, out] = lcxl3::findPorts(backend_.list());
+    if (in.empty() || out.empty())
+    {
+        controllerStatus_->setText(tr("Not found"));
+        message_->showProblem(tr("The Launch Control XL 3 was not found. Connect it by USB, then use Look for ports "
+                                 "again in the MIDI settings."));
+        return;
+    }
+    controllerStatus_->setText(tr("Connecting..."));
+    controllerPort_ = std::make_unique<ControllerPort>(backend_);
+    auto *port = controllerPort_.get();
+    connect(port, &ControllerPort::received, controller_, &FmController::handle);
+    connect(
+        port, &ControllerPort::failed, this,
+        [this, port](const QString &message) {
+            if (controllerPort_.get() != port)
+                return; // an earlier connection
+            controllerPort_.reset();
+            controller_->stop();
+            controllerStatus_->setText(tr("Not connected"));
+            message_->showProblem(tr("The Launch Control XL 3 cannot be used. %1").arg(message));
+        },
+        Qt::QueuedConnection);
+    port->open(in, out, FmController::startMessages(), FmController::endMessages());
+    QTimer::singleShot(3000, port, [this] {
+        if (!controller_->active() && controllerStatus_->text() == tr("Connecting..."))
+            controllerStatus_->setText(tr("No answer"));
+    });
+}
+
+void MainWindow::updateController()
+{
+    if (!controller_)
+        return;
+    FmController::State s;
+    s.voice = editor_.patch().has_value();
+    s.locked = busy_ || comparing_;
+    s.comparing = comparing_;
+    s.canCompare = compare_->isEnabled();
+    s.canUndo = s.voice && !s.locked && editor_.undoStack().canUndo();
+    s.canRedo = s.voice && !s.locked && editor_.undoStack().canRedo();
+    s.canRead = !s.locked;
+    if (s.voice)
+        s.name = printable((comparing_ ? original() : *editor_.patch()).name());
+    controller_->setState(s);
 }
 
 // The voice on the left, the synth on the right.
@@ -1034,12 +1138,14 @@ void MainWindow::refreshPorts()
     // First run: a name found in both lists is most likely a real interface.
     if (in_->currentIndex() < 0 && out_->currentIndex() < 0)
         for (const auto &n : names.inputs)
-            if (std::find(names.outputs.begin(), names.outputs.end(), n) != names.outputs.end())
+            if (!lcxl3::isPort(n) && std::find(names.outputs.begin(), names.outputs.end(), n) != names.outputs.end())
             {
                 in_->setCurrentText(QString::fromStdString(n));
                 out_->setCurrentText(QString::fromStdString(n));
                 break;
             }
+    if (controllerOn_ && controllerOn_->isChecked() && !controllerPort_)
+        connectController(true);
 }
 
 Connection MainWindow::connection() const
@@ -1053,6 +1159,8 @@ void MainWindow::loadSettings(const QSettings &settings)
         if (const int i = box->findText(settings.value(key).toString()); i >= 0)
             box->setCurrentIndex(i);
     channel_->setValue(settings.value("midi/channel", 0).toInt() + 1);
+    if (controllerOn_)
+        controllerOn_->setChecked(settings.value("midi/launchControlXl3", false).toBool());
     if (const int i = presetBank_->findData(settings.value("voice/bank").toInt()); i >= 0)
         presetBank_->setCurrentIndex(i);
     directory_ = settings.value("files/directory", directory_).toString();
@@ -1069,6 +1177,8 @@ void MainWindow::saveSettings(QSettings &settings) const
     settings.setValue("midi/in", in_->currentText());
     settings.setValue("midi/out", out_->currentText());
     settings.setValue("midi/channel", channel_->value() - 1);
+    if (controllerOn_)
+        settings.setValue("midi/launchControlXl3", controllerOn_->isChecked());
     settings.setValue("voice/bank", presetBank_->currentData());
     settings.setValue("files/directory", directory_);
     settings.setValue("voices/visible", !voicesPanel_->isHidden());
@@ -1331,6 +1441,7 @@ void MainWindow::updateCompare()
     compare_->setChecked(comparing_);
     compareButton_->setEnabled(possible);
     compareButton_->setChecked(comparing_);
+    updateController();
 }
 
 void MainWindow::showValue(std::size_t index, int raw)
@@ -1338,6 +1449,8 @@ void MainWindow::showValue(std::size_t index, int raw)
     widgets_[index]->setValue(raw);
     if (fmPage_)
         fmPage_->showValue(index, raw);
+    if (controller_)
+        controller_->showValue(index, raw);
 }
 
 // As on the synth's display, e.g. I07.

@@ -18,6 +18,8 @@
 #include <QToolButton>
 #include <QTreeWidget>
 
+#include "controller_port.hpp"
+#include "fm_controller.hpp"
 #include "fm_page.hpp"
 #include "midi_worker.hpp"
 #include "note_keyboard.hpp"
@@ -138,6 +140,11 @@ private:
     bool live_ = false; // the synth holds the same voice as the window
     QWidget *pages_;
     FmPage *fmPage_ = nullptr; // only for 4-operator synths
+    // A Launch Control XL 3; only for these too, and if the backend can open it.
+    FmController *controller_ = nullptr;
+    std::unique_ptr<ControllerPort> controllerPort_; // while it is used
+    QCheckBox *controllerOn_ = nullptr;
+    QLabel *controllerStatus_ = nullptr;
     QAction *keyboardOn_;
     QAction *dark_, *light_;
     QSpinBox *octave_;
@@ -146,6 +153,9 @@ private:
     MidiWorker *worker_;
 
     void buildMidiDialog();
+    void buildController();
+    void connectController(bool on);
+    void updateController();
     QWidget *buildTopBar();
     void buildVoicesPanel();
     QWidget *buildBankTab();

@@ -240,6 +240,7 @@ void FmPage::select(int op)
     details_->setCurrentIndex(op - 1);
     cards_->button(op)->setChecked(true);
     algorithm_->setSelected(op);
+    emit selected(op);
 }
 
 void FmPage::drawWaveforms()

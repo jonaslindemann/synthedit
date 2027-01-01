@@ -13,6 +13,7 @@
 #include <fstream>
 #include <mutex>
 
+#include "fake_lcxl3.hpp"
 #include "fake_tx81z.hpp"
 #include "ui/knob.hpp"
 #include "ui/main_window.hpp"
@@ -35,7 +36,9 @@ class TestUi : public QObject {
         UnprotectMemory
     };
     std::atomic<Panel> panel_{Panel::Nothing};
-    std::atomic<int> levelAtNote_{-1}; // op1.level of the synth when it last got a note
+    std::atomic<int> levelAtNote_{-1};   // op1.level of the synth when it last got a note
+    std::unique_ptr<FakeLcxl3> surface_; // a controller
+    bool surfaceThere_ = true;
     std::mutex mutex_;
     std::vector<Bytes> played_; // short messages the synth received
 
@@ -186,7 +189,22 @@ private slots:
     void init()
     {
         MidiBackend backend;
-        backend.list = [] { return PortNames{{"Other in", "Synth", "Silent"}, {"GS", "Synth", "Silent", "Broken"}}; };
+        backend.list = [this] {
+            PortNames names{{"LCXL3 1", "Other in", "Synth", "Silent"}, {"LCXL3 1", "GS", "Synth", "Silent", "Broken"}};
+            if (surfaceThere_)
+            {
+                names.inputs.push_back("MIDIIN2 (LCXL3 1)");
+                names.outputs.push_back("MIDIOUT2 (LCXL3 1)");
+            }
+            return names;
+        };
+        window_.reset(); // before what it is connected to
+        surface_ = std::make_unique<FakeLcxl3>();
+        backend.openRaw = [this](const std::string &in, const std::string &out, FakeLcxl3::Receive receive) {
+            if (in != "MIDIIN2 (LCXL3 1)" || out != "MIDIOUT2 (LCXL3 1)")
+                throw std::runtime_error("wrong ports");
+            return surface_->connect(std::move(receive));
+        };
         backend.open = [this, d = device_](const std::string &, const std::string &out,
                                            SysexInbox &inbox) -> std::unique_ptr<MidiTransport> {
             if (out == "Broken")
@@ -485,6 +503,165 @@ private slots:
         QCOMPARE(number->value(), 11);
         QCOMPARE(control<QSpinBox>("feedback")->value(), 5);
         QVERIFY(!control<Knob>("op1.level")); // a fader
+    }
+
+    void usesController()
+    {
+        using namespace synth::lcxl3;
+        auto *on = find<QCheckBox>("controllerOn");
+        auto *status = find<QLabel>("controllerStatus");
+        const auto shows = [&](int target) { return QString::fromStdString(surface_->display(target)); };
+        const auto lit = [&](int control) { return surface_->light(control) != Color{}; };
+        QVERIFY(!on->isChecked() && !surface_->dawMode());
+        on->setChecked(true);
+        QTRY_COMPARE(status->text(), "Connected");
+        QVERIFY(surface_->dawMode());
+        QTRY_COMPARE(shows(kFaders + 7), "LFO|Amp depth|-"); // the last of all texts
+        QCOMPARE(surface_->relativeRows(), 3);
+        QCOMPARE(shows(kStationary), "TX81Z|No voice|");
+        QCOMPARE(shows(kKnobs), "OP1|Attack|-");
+        QVERIFY(!lit(kKnobs) && !lit(kLowerButtons) && lit(kLowerButtons + 7)); // only Read
+        surface_->turn(0, 1);
+        surface_->press(8 + 4);
+
+        // Reading the voice from the controller. Algorithm 5: 1 and 3 are carriers.
+        surface_->press(8 + 7);
+        QTRY_COMPARE(voice(), "LatelyTest");
+        QTRY_VERIFY(find<QPushButton>("read")->isEnabled());
+        QTRY_COMPARE(shows(kStationary), "TX81Z|Voice|LatelyTest");
+        QTRY_VERIFY(lit(kLowerButtons + 7));
+        const auto carrier = surface_->light(kKnobs), modulator = surface_->light(kKnobs + 2);
+        QVERIFY(carrier.green > carrier.red && modulator.red > modulator.green);
+        QVERIFY(carrier.green > surface_->light(kKnobs + 4).green); // operator 1 is selected
+        QVERIFY(surface_->light(kKnobs + 4).green > 0);
+
+        // Each knob changes its own parameter and shows its operator.
+        auto *stack = find<QStackedWidget>("operators");
+        const std::array<std::array<const char *, 2>, 3> rows{
+            {{"attack", "decay1"}, {"decay1Level", "decay2"}, {"release", "ratio"}}};
+        for (int knob = 23; knob >= 0; --knob)
+        {
+            const int op = knob % 8 / 2 + 1;
+            const auto id = "op" + std::to_string(op) + "." +
+                            rows[static_cast<std::size_t>(knob / 8)][static_cast<std::size_t>(knob % 2)];
+            auto *number = control<QSpinBox>(id.c_str());
+            const int before = number->value();
+            surface_->turn(knob, 1);
+            QTRY_COMPARE(number->value(), before + 1);
+            QCOMPARE(stack->currentIndex(), op - 1);
+            QTRY_VERIFY(shows(kKnobs + knob).endsWith("|" + QString::number(before + 1)));
+            QVERIFY(shows(kKnobs + knob).startsWith(QString("OP%1|").arg(op)));
+        }
+
+        // One movement is one step to undo, and ends at the limit.
+        auto *attack = control<QSpinBox>("op1.attack");
+        auto *coarse = control<QSpinBox>("op1.ratio");
+        QTest::qWait(600);
+        for (int i = 0; i < 10; ++i)
+            surface_->turn(0, 4);
+        QTRY_COMPARE(attack->value(), 11); // single steps in a short range
+        surface_->press(8 + 5);
+        QTRY_COMPARE(attack->value(), 1);
+        surface_->press(8 + 6);
+        QTRY_COMPARE(attack->value(), 11);
+        for (int i = 0; i < 20; ++i)
+            surface_->turn(17, 4);
+        QTRY_COMPARE(coarse->value(), 63); // but not in a long one
+        for (int i = 0; i < 20; ++i)
+            surface_->turn(17, -4);
+        QTRY_COMPARE(coarse->value(), 0);
+
+        // Faders wait for the value.
+        auto *level = control<QSpinBox>("op1.level");
+        QCOMPARE(level->value(), 90);
+        surface_->slide(0, 20);
+        QTRY_COMPARE(shows(kFaders), "Move up to 90|OP1 Level|16");
+        surface_->slide(0, 100);
+        QTRY_COMPARE(shows(kFaders), "Move up to 90|OP1 Level|78");
+        QCOMPARE(level->value(), 90);
+        surface_->slide(0, 127); // past it
+        QTRY_COMPARE(level->value(), 99);
+        surface_->slide(0, 0);
+        QTRY_COMPARE(level->value(), 0);
+        QTRY_COMPARE(shows(kFaders), "OP1|Level|0");
+        level->setValue(50); // elsewhere
+        QTRY_COMPARE(shows(kFaders), "Move up to 50|OP1 Level|0");
+        surface_->slide(0, 30);
+        QTRY_COMPARE(shows(kFaders), "Move up to 50|OP1 Level|23");
+        QCOMPARE(level->value(), 50);
+        surface_->slide(1, 0); // at the value already
+        surface_->slide(1, 127);
+        QTRY_COMPARE(control<QSpinBox>("feedback")->value(), 7);
+
+        // Buttons: waveform, operator, and compare, during which nothing else works.
+        surface_->press(3);
+        QTRY_COMPARE(control<QComboBox>("op2.waveform")->currentText(), "W2");
+        QTRY_COMPARE(shows(kOverlay), "OP2|Waveform|W2");
+        QCOMPARE(stack->currentIndex(), 1);
+        surface_->press(0);
+        QTRY_COMPARE(control<QComboBox>("op1.waveform")->currentText(), "W4");
+        surface_->press(8 + 3);
+        QTRY_COMPARE(stack->currentIndex(), 3);
+        QTRY_VERIFY(surface_->light(kLowerButtons + 3).red > surface_->light(kLowerButtons + 1).red);
+        surface_->press(8 + 4);
+        QTRY_COMPARE(level->value(), 90);
+        QTRY_COMPARE(shows(kStationary), "TX81Z|Original|LatelyTest");
+        surface_->turn(0, 1);
+        surface_->slide(0, 127);
+        surface_->press(8 + 5);
+        QTest::qWait(50);
+        surface_->press(8 + 4);
+        QTRY_COMPARE(level->value(), 50);
+        QCOMPARE(attack->value(), 11);
+
+        control<QSpinBox>("algorithm")->setValue(8); // all carriers
+        QTRY_VERIFY(surface_->light(kKnobs + 2).green > surface_->light(kKnobs + 2).red);
+        read(); // the synth got it all
+        QCOMPARE(attack->value(), 11);
+        QCOMPARE(control<QSpinBox>("feedback")->value(), 7);
+
+        // Not behind a dialog.
+        find<QDialog>("midiDialog")->open();
+        surface_->turn(0, 1);
+        QTest::qWait(50);
+        QCOMPARE(attack->value(), 11);
+        if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+            QVERIFY(find<QDialog>("midiDialog")->grab().save(shot + "midi.png"));
+        find<QDialog>("midiDialog")->accept();
+
+        // A custom mode and back.
+        surface_->chooseMode(6);
+        QTRY_COMPARE(status->text(), "Connected, in a custom mode");
+        surface_->chooseMode(2);
+        QTRY_COMPARE(shows(kFaders + 7), "LFO|Amp depth|0");
+        QCOMPARE(surface_->relativeRows(), 3);
+
+        on->setChecked(false);
+        QVERIFY(!surface_->dawMode());
+        QCOMPARE(status->text(), "");
+
+        // Remembered. Without the controller, the window says so until it is there.
+        on->setChecked(true);
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath("s.ini"), QSettings::IniFormat);
+        window_->saveSettings(settings);
+        window_.reset();
+        QVERIFY(!surface_->dawMode()); // closing the window gives it back
+        surfaceThere_ = false;
+        init();
+        window_->loadSettings(settings);
+        status = find<QLabel>("controllerStatus");
+        QCOMPARE(status->text(), "Not found");
+        QVERIFY(message().contains("not found"));
+        surfaceThere_ = true;
+        find<QPushButton>("refresh")->click();
+        QTRY_COMPARE(status->text(), "Connected");
+        read();
+        surface_->unplug();
+        control<QSpinBox>("op1.level")->setValue(4);
+        QTRY_COMPARE(status->text(), "Not connected");
+        QVERIFY(message().contains("cannot be used"));
+        control<QSpinBox>("op1.level")->setValue(3); // the rest goes on
     }
 
     void dragIsOneUndoStep()

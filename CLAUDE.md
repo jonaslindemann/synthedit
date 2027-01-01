@@ -35,6 +35,7 @@ All are connected through WIDI Bluetooth MIDI adapters.
   against the simulated synth; no result from the real one noted yet.
 - Compare (A/B) is tested only against the simulated synth.
 - Renaming in the library is tested automatically only; it does not involve the synth.
+- Launch Control XL 3 as a controller: works with the real one and the real TX81Z.
 - Missing: TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
@@ -73,6 +74,7 @@ depend only on `core`.
   - `tx81z.json`: parameters, banks and preset names (all 128 as read
     from the real synth; the manual misspells some); operators use a template with instances
   - `yamaha4op_fm.hpp`: algorithms, frequencies and waveforms, for drawing and display
+- `src/controllers/launch_control_xl3.hpp`: messages of the MIDI controller, no synth or Qt
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
   (input) and WinMM directly (output)
 - `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, write, set,
@@ -115,6 +117,13 @@ depend only on `core`.
 - Knobs (`knob.hpp`) are for what one sweeps by ear (envelope, coarse, fine, feedback, LFO) and
   always have a number box. Output level is a slider, like the fader it will have on the
   controller. One drag or turn of the wheel is one undo step (sliderPressed to sliderReleased).
+- Controller: switched on in the MIDI settings, off by default, as its DAW mode cannot be shared
+  with other programs. FmController decides what its controls do and shows; ControllerPort does
+  its MIDI on a thread and drops outdated texts. Everything is sent again when the controller
+  reports a mode change. Knobs are relative; faders wait until they pass the value. DAW mode is
+  switched off when the window closes. Edits are ignored while locked or behind a dialog.
+  It is on the ports MIDIIN2/MIDIOUT2 (LCXL3...). Guide: "Launch Control XL 3 programmer's
+  reference guide" from Novation.
 - Compare shows the original and sends it to the synth's edit buffer; PatchEditor keeps the
   edited voice. Everything but playing is disabled meanwhile (`locked` in setState). The
   original is the stored version for a voice of the bank, otherwise the voice as loaded.
@@ -195,13 +204,7 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-MIDI controller support for the user's Novation Launch Control XL 3 (24 knobs, said to be
-endless; 8 faders, 16 buttons; its messages are not checked yet). Proposed layout: two columns
-per operator with attack, decay 1 / D1 level, decay 2 / release, coarse; left fader level; right
-faders feedback, LFO speed, pitch depth, amp depth; upper buttons waveform back/next; lower
-buttons select the operator, compare, undo, redo, read. Turning a knob shows its operator.
-Faders wait until they pass the current value. MIDI learn and lights later. First test on the
-real TX81Z how smooth fast sweeps sound (50 ms gap).
+Possible for the controller: MIDI learn, the buttons on the side.
 
 Not decided: TX81Z performances or the JV-1080/2080 driver. The TX81Z is connected through the
 WIDI Uhost. `.syx` files are ignored by git; the factory banks are in `assets/banks/`

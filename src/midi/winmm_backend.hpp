@@ -87,11 +87,17 @@ private:
     }
 };
 
-// Input bytes go to the inbox on WinMM's thread.
+// Input arrives on WinMM's thread.
 class WinMidiTransport final : public MidiTransport {
 public:
+    using Receive = std::function<void(std::span<const std::uint8_t>)>;
+
     WinMidiTransport(const std::string &in, const std::string &out, SysexInbox &inbox)
-        : in_(inputConfig(inbox), libremidi::winmm_input_configuration{})
+        : WinMidiTransport(in, out, [&inbox](std::span<const std::uint8_t> bytes) { inbox.push(bytes); })
+    {}
+
+    WinMidiTransport(const std::string &in, const std::string &out, Receive receive)
+        : in_(inputConfig(std::move(receive)), libremidi::winmm_input_configuration{})
     {
         const auto observer = makeObserver();
         open(observer.get_input_ports(), in, "input",
@@ -140,10 +146,12 @@ private:
 
     // Raw data, because libremidi's own reassembly keeps real-time bytes that
     // arrive between two parts of a split SysEx message.
-    static libremidi::input_configuration inputConfig(SysexInbox &inbox)
+    static libremidi::input_configuration inputConfig(Receive receive)
     {
         libremidi::input_configuration c;
-        c.on_raw_data = [&inbox](std::span<const std::uint8_t> bytes, libremidi::timestamp) { inbox.push(bytes); };
+        c.on_raw_data = [receive = std::move(receive)](std::span<const std::uint8_t> bytes, libremidi::timestamp) {
+            receive(bytes);
+        };
         c.ignore_sysex = false;
         return c;
     }
@@ -151,8 +159,12 @@ private:
 
 inline MidiBackend winmmBackend()
 {
-    return {&WinMidiTransport::list, [](const std::string &in, const std::string &out, SysexInbox &inbox) {
+    return {&WinMidiTransport::list,
+            [](const std::string &in, const std::string &out, SysexInbox &inbox) {
                 return std::make_unique<WinMidiTransport>(in, out, inbox);
+            },
+            [](const std::string &in, const std::string &out, WinMidiTransport::Receive receive) {
+                return std::make_unique<WinMidiTransport>(in, out, std::move(receive));
             }};
 }
 

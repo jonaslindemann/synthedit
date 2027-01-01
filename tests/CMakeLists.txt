@@ -6,6 +6,10 @@ foreach(name tx81z midi_session)
   add_test(NAME ${name} COMMAND test_${name} ${device})
 endforeach()
 
+add_executable(test_lcxl3 test_lcxl3.cpp)
+target_link_libraries(test_lcxl3 PRIVATE synthcore)
+add_test(NAME lcxl3 COMMAND test_lcxl3)
+
 if(Qt6_FOUND)
   qt_standard_project_setup()
   foreach(name library ui)

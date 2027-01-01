@@ -1,6 +1,8 @@
 qt_standard_project_setup()
 
 add_library(synthedit_ui STATIC
+  controller_port.cpp controller_port.hpp
+  fm_controller.cpp fm_controller.hpp
   fm_page.cpp fm_page.hpp
   fm_views.cpp fm_views.hpp
   knob.cpp knob.hpp

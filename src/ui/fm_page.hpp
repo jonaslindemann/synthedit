@@ -24,12 +24,14 @@ public:
     }
     // Updates the drawings; the controls are updated by their owner.
     void showValue(std::size_t index, int raw);
+    void select(int op); // 1-4
 
 protected:
     void changeEvent(QEvent *event) override;
 
 signals:
     void edited(int index, int raw, int gesture); // in a drawing; see PatchEditor::setValue
+    void selected(int op);
 
 private:
     const synth::DeviceDescription &device_;
@@ -51,7 +53,6 @@ private:
     int value(const std::string &id) const;
     QWidget *buildVoice();
     QWidget *buildOperator(int op);
-    void select(int op);
     void drawWaveforms();
     void updateAlgorithm();
     void updateOperator(int op);
