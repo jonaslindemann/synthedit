@@ -27,7 +27,9 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Writing a bank file to the synth works on the real TX81Z from the UI; `tx81z_cli write`
   uses the same code but has not been run on it.
 - Loading presets into the bank list ("Load into") works on the real TX81Z.
-- Missing: SQLite librarian, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
+- Voice library (UI): imports files and folders, searches by name, loads voices. Works on the
+  real TX81Z.
+- Missing: tags, favourites and deleting in the library, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
 
@@ -74,7 +76,8 @@ depend only on `core`.
   all MIDI on its own thread. NoteKeyboard plays notes from the computer keyboard
   (Renoise layout, by scan code, through an application event filter) or the mouse;
   notes bypass PacedSender so that they are not late. Nothing in it is specific to
-  the TX81Z except `main.cpp`.
+  the TX81Z except `main.cpp`. VoiceLibrary keeps the library in SQLite through Qt Sql
+  (`library.sqlite` in the user's application data folder).
 - `tests/`: need no hardware; `fake_tx81z.hpp` is a simulated synth
 
 ## Design decisions
@@ -89,7 +92,9 @@ depend only on `core`.
 - MIDI library: libremidi, WinMM backend (the WIDI Uhost is a normal USB MIDI port).
 - SysEx is reassembled by SysexInbox from libremidi's raw data: libremidi's own
   reassembly keeps active-sensing bytes that arrive inside a split message.
-- Librarian: SQLite, no synth-specific code.
+- Library: SQLite, no synth-specific code. A voice is identified by its data without
+  the name; every file it was found in is noted. Voices with impossible values are left
+  out. Change `kVersion` and add a migration when changing the tables.
 
 - The UI is "live" while the synth is known to hold the window's voice; only then
   are edits sent. A failure ends that but keeps the voice in the window.
@@ -160,5 +165,6 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-The SQLite store for voices from files and banks. The TX81Z is connected through the
-WIDI Uhost.
+Organising the library: tags, favourites, deleting. The TX81Z is connected through the
+WIDI Uhost. `.syx` files are ignored by git; the factory banks are in `assets/banks/`
+on the developer's computer only.

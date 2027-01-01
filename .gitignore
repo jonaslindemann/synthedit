@@ -57,6 +57,9 @@ compile_commands.json
 *.bak
 *.swp
 
+# Voices and banks
+*.syx
+
 # vcpkg
 vcpkg_installed/
 

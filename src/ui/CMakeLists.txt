@@ -5,8 +5,9 @@ add_library(synthedit_ui STATIC
   midi_worker.cpp midi_worker.hpp
   note_keyboard.cpp note_keyboard.hpp
   parameter_widget.cpp parameter_widget.hpp
-  patch_editor.cpp patch_editor.hpp)
-target_link_libraries(synthedit_ui PUBLIC Qt6::Widgets synthcore)
+  patch_editor.cpp patch_editor.hpp
+  voice_library.cpp voice_library.hpp)
+target_link_libraries(synthedit_ui PUBLIC Qt6::Widgets Qt6::Sql synthcore)
 
 if(WIN32)
   qt_add_executable(synthedit WIN32 main.cpp)

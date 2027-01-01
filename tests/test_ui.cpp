@@ -834,6 +834,97 @@ private slots:
         QCOMPARE(asked_, 0);
     }
 
+    void browsesLibrary()
+    {
+        QTemporaryDir dir;
+        std::vector<Patch> voices;
+        for (int i = 0; i < 32; ++i)
+        {
+            voices.emplace_back(device_);
+            voices.back().setName("Lib " + std::to_string(i + 1));
+            voices.back().set("op1.level", i);
+            for (const auto *id : {"op1.release", "op2.release", "op3.release", "op4.release"})
+                voices.back().set(id, 15);
+        }
+        const auto bank = FakeTx81z::packBank(voices, 0);
+        QFile file(dir.filePath("Nice bank.syx"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(reinterpret_cast<const char *>(bank.data()), static_cast<qint64>(bank.size()));
+        file.close();
+
+        auto *list = find<QTreeWidget>("libraryVoices");
+        auto *search = find<QLineEdit>("librarySearch");
+        auto *panel = find<QDockWidget>("libraryPanel");
+        const auto click = [&](int row) {
+            auto *item = list->topLevelItem(row);
+            list->scrollToItem(item);
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(item).center());
+            QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
+        };
+        window_->importVoices({dir.path()}); // does nothing yet
+        QVERIFY(!panel->toggleViewAction()->isEnabled());
+        window_->openLibrary(dir.filePath("library.sqlite"));
+        panel->toggleViewAction()->trigger();
+        QVERIFY(panel->isVisible());
+        QVERIFY(find<QLabel>("libraryCount")->text().contains("empty"));
+        window_->importVoices({dir.path()});
+        QVERIFY(message().startsWith("Imported 32 new voices from 1 files."));
+        QCOMPARE(list->topLevelItemCount(), 32);
+
+        // Searching, without playing notes.
+        startPlaying();
+        search->setFocus();
+        QTest::keyClicks(search, "lib 12");
+        QVERIFY(plays({}));
+        QCOMPARE(list->topLevelItemCount(), 1);
+        QCOMPARE(list->topLevelItem(0)->text(1), "Nice bank 12");
+        QCOMPARE(find<QLabel>("libraryCount")->text(), "1 of 32 voices");
+
+        // A click loads the voice and sends it.
+        click(0);
+        QCOMPARE(voice(), "Lib 12");
+        QVERIFY(message().startsWith("The synth has the voice"));
+        read();
+        QCOMPARE(voice(), "Lib 12");
+
+        // Changes are not lost unasked.
+        control<QSpinBox>("op1.level")->setValue(90);
+        answer_ = MainWindow::Answer::Cancel;
+        click(0);
+        QCOMPARE(asked_, 1);
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 90);
+
+        // Into the bank, without changing the library.
+        find<QPushButton>("readBank")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
+        window_->askForPlace = [] { return 3; };
+        find<QPushButton>("storeVoice")->click();
+        QCOMPARE(find<QListWidget>("bankVoices")->item(3)->text(), "I04  Lib 12 *");
+        if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+        {
+            search->clear();
+            QTest::qWait(50);
+            QVERIFY(window_->grab().save(shot + "library.png"));
+        }
+        click(0);
+        QCOMPARE(asked_, 1);
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), search->text().isEmpty() ? 0 : 11);
+
+        // Not connected.
+        init();
+        window_->openLibrary(dir.filePath("library.sqlite"));
+        find<QDockWidget>("libraryPanel")->show();
+        list = find<QTreeWidget>("libraryVoices");
+        QCOMPARE(list->topLevelItemCount(), 32);
+        click(0);
+        QCOMPARE(voice(), "Lib 1");
+        QVERIFY(message().contains("Use Send voice"));
+        window_->openLibrary(dir.path()); // a folder is no database
+        QVERIFY(message().startsWith("Cannot open"));
+        QVERIFY(!find<QDockWidget>("libraryPanel")->isVisible());
+        window_.reset(); // lets go of the file before the folder is deleted
+    }
+
     void writesBankFile()
     {
         QTemporaryDir dir;

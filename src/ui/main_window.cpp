@@ -3,6 +3,7 @@
 #include <QCloseEvent>
 #include <QFileDialog>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -93,6 +94,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     layout->addWidget(buildKeyboard());
     setCentralWidget(central);
     buildBankPanel();
+    buildLibraryPanel();
 
     connect(&editor_, &PatchEditor::loaded, this, &MainWindow::showPatch);
     connect(&editor_, &PatchEditor::replaced, this, [this] {
@@ -166,7 +168,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
         const auto place =
             QInputDialog::getItem(this, tr("Store voice"),
                                   tr("Replace this voice in the list with \"%1\":").arg(displayName(*editor_.patch())),
-                                  places, std::max(home_, 0), false, &ok);
+                                  places, lastPlace_, false, &ok);
         return ok ? static_cast<int>(places.indexOf(place)) : -1;
     };
 
@@ -396,6 +398,159 @@ void MainWindow::buildBankPanel()
     viewMenu_->addAction(show);
 }
 
+void MainWindow::buildLibraryPanel()
+{
+    auto *content = new QWidget;
+    auto *layout = new QVBoxLayout(content);
+    librarySearch_ = new QLineEdit;
+    librarySearch_->setObjectName("librarySearch");
+    librarySearch_->setPlaceholderText(tr("Search by voice or file name"));
+    librarySearch_->setClearButtonEnabled(true);
+    layout->addWidget(librarySearch_);
+    libraryList_ = new QTreeWidget;
+    libraryList_->setObjectName("libraryVoices");
+    libraryList_->setAccessibleName(tr("Voices in the library"));
+    libraryList_->setHeaderLabels({tr("Voice"), tr("From")});
+    libraryList_->setRootIsDecorated(false);
+    libraryList_->setUniformRowHeights(true);
+    layout->addWidget(libraryList_);
+    libraryCount_ = new QLabel;
+    libraryCount_->setObjectName("libraryCount");
+    layout->addWidget(libraryCount_);
+    auto *files = new QPushButton(tr("Import fi&les..."));
+    auto *folder = new QPushButton(tr("Import fol&der..."));
+    folder->setToolTip(tr("Imports all .syx files in a folder and its subfolders"));
+    layout->addWidget(files);
+    layout->addWidget(folder);
+    connect(files, &QPushButton::clicked, this, [this] {
+        importVoices(QFileDialog::getOpenFileNames(this, tr("Import voices"), directory_,
+                                                   tr("SysEx files (*.syx);;All files (*)")));
+    });
+    connect(folder, &QPushButton::clicked, this, [this] {
+        if (const auto path = QFileDialog::getExistingDirectory(this, tr("Import voices"), directory_); !path.isEmpty())
+            importVoices({path});
+    });
+    connect(librarySearch_, &QLineEdit::textChanged, this, &MainWindow::showLibrary);
+    connect(librarySearch_, &QLineEdit::returnPressed, librarySearch_, &QWidget::clearFocus);
+    const auto load = [this](const QTreeWidgetItem *item) {
+        loadLibraryVoice(item->data(0, Qt::UserRole).toLongLong());
+    };
+    connect(libraryList_, &QTreeWidget::itemClicked, this, load);
+    connect(libraryList_, &QTreeWidget::itemActivated, this, load); // Enter
+
+    libraryPanel_ = new QDockWidget(tr("Library"));
+    libraryPanel_->setObjectName("libraryPanel");
+    libraryPanel_->setFeatures(QDockWidget::DockWidgetClosable);
+    libraryPanel_->setAllowedAreas(Qt::RightDockWidgetArea);
+    libraryPanel_->setWidget(content);
+    addDockWidget(Qt::RightDockWidgetArea, libraryPanel_);
+    libraryPanel_->hide();
+    auto *show = libraryPanel_->toggleViewAction();
+    show->setText(tr("&Library"));
+    show->setEnabled(false); // until there is one
+    viewMenu_->addAction(show);
+}
+
+void MainWindow::openLibrary(const QString &path)
+{
+    try
+    {
+        library_ = std::make_unique<VoiceLibrary>(path, device_);
+        libraryPanel_->toggleViewAction()->setEnabled(true);
+        showLibrary();
+    } catch (const std::exception &e)
+    {
+        library_.reset();
+        libraryPanel_->hide();
+        libraryPanel_->toggleViewAction()->setEnabled(false);
+        message_->setText(
+            tr("Cannot open %1. %2").arg(QDir::toNativeSeparators(path), QString::fromStdString(e.what())));
+    }
+}
+
+// Lists what matches the search.
+void MainWindow::showLibrary()
+{
+    if (!library_)
+        return;
+    try
+    {
+        const auto found = library_->find(librarySearch_->text());
+        QList<QTreeWidgetItem *> items;
+        for (const auto &e : found)
+        {
+            auto from = QFileInfo(e.path).completeBaseName();
+            if (e.position > 0)
+                from += QString(" %1").arg(e.position, 2, 10, QChar('0'));
+            auto *item = new QTreeWidgetItem({e.name.isEmpty() ? tr("(no name)") : e.name, from});
+            item->setData(0, Qt::UserRole, e.id);
+            item->setToolTip(1, QDir::toNativeSeparators(e.path));
+            items << item;
+        }
+        libraryList_->clear();
+        libraryList_->addTopLevelItems(items);
+        const int all = library_->count();
+        libraryCount_->setText(all == 0 ? tr("The library is empty. Import some files.")
+                                        : tr("%1 of %2 voices").arg(items.size()).arg(all));
+    } catch (const std::exception &e)
+    {
+        message_->setText(QString::fromStdString(e.what()));
+    }
+}
+
+void MainWindow::importVoices(const QStringList &paths)
+{
+    if (!library_ || paths.isEmpty())
+        return;
+    directory_ = QFileInfo(paths.front()).isDir() ? paths.front() : QFileInfo(paths.front()).absolutePath();
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+    try
+    {
+        const auto r = library_->import(paths, makeDriver_);
+        auto text = tr("Imported %1 new voices from %2 files.").arg(r.added).arg(r.files);
+        if (r.known > 0)
+            text += ' ' + tr("%1 were in the library already.").arg(r.known);
+        if (r.damaged > 0)
+            text += ' ' + tr("%1 were left out because they contain invalid values.").arg(r.damaged);
+        if (!r.skipped.isEmpty())
+            text += ' ' + tr("%1 files have no readable voice, for example %2.")
+                              .arg(r.skipped.size())
+                              .arg(QFileInfo(r.skipped.front()).fileName());
+        message_->setText(text);
+    } catch (const std::exception &e)
+    {
+        message_->setText(tr("Nothing was imported. %1").arg(QString::fromStdString(e.what())));
+    }
+    QGuiApplication::restoreOverrideCursor();
+    showLibrary();
+}
+
+void MainWindow::loadLibraryVoice(qint64 id)
+{
+    // A double click also arrives here a second time, while the voice is being sent.
+    if (busy_ || !mayDiscardChanges())
+        return;
+    std::optional<Patch> voice;
+    try
+    {
+        voice = library_->voice(id);
+    } catch (const std::exception &e)
+    {
+        message_->setText(QString::fromStdString(e.what()));
+        return;
+    }
+    file_.clear();
+    setHome(-1);
+    editor_.load(*voice);
+    if (live_ || bankFromSynth_)
+        sendVoice();
+    else
+    {
+        message_->setText(tr("Opened %1. Use Send voice to hear it on the synth.").arg(displayName(*voice)));
+        setState(false, false);
+    }
+}
+
 // One tab per page and one box per group, in the order of the description.
 QWidget *MainWindow::buildPages()
 {
@@ -509,6 +664,7 @@ void MainWindow::loadSettings(const QSettings &settings)
     if (const int voice = settings.value("voice/number", 1).toInt(); voice >= 1 && voice <= number_->count())
         number_->setCurrentIndex(voice - 1);
     directory_ = settings.value("files/directory", directory_).toString();
+    libraryPanel_->setVisible(settings.value("library/visible", false).toBool());
     octave_->setValue(settings.value("keyboard/octave", octave_->value()).toInt());
     keyboardOn_->setChecked(settings.value("keyboard/on", true).toBool());
     restoreGeometry(settings.value("window/geometry").toByteArray());
@@ -522,6 +678,7 @@ void MainWindow::saveSettings(QSettings &settings) const
     settings.setValue("voice/bank", bank_->currentIndex());
     settings.setValue("voice/number", number_->currentIndex() + 1);
     settings.setValue("files/directory", directory_);
+    settings.setValue("library/visible", !libraryPanel_->isHidden());
     settings.setValue("keyboard/octave", octave_->value());
     settings.setValue("keyboard/on", keyboardOn_->isChecked());
     settings.setValue("window/geometry", saveGeometry());
@@ -642,6 +799,7 @@ void MainWindow::showBank(std::vector<Patch> voices, const QByteArray &dump, con
     bankSafe_ = true;
     bankInterrupted_ = false;
     home_ = -1;
+    lastPlace_ = 0;
     bankList_->clear();
     for (int i = 0; i < static_cast<int>(bankVoices_.size()); ++i)
     {
@@ -745,6 +903,7 @@ void MainWindow::setState(bool busy, bool live)
     read_->setEnabled(!busy);
     selectBar_->setEnabled(!busy);
     bankPanel_->widget()->setEnabled(!busy);
+    libraryPanel_->widget()->setEnabled(!busy);
     updateBankPanel();
     save_->setEnabled(voice);
     saveAs_->setEnabled(voice);
@@ -1087,6 +1246,8 @@ void MainWindow::updateBankPanel()
 {
     if (bank_->currentIndex() >= 0)
         updateVoiceNames();
+    if (home_ >= 0)
+        lastPlace_ = home_;
     const auto changes = std::count(bankChanged_.begin(), bankChanged_.end(), true);
     bankPanel_->setWindowTitle(changes == 0 ? bankName_ : tr("%1 - %2 changed").arg(bankName_).arg(changes));
     storeVoice_->setEnabled(editor_.patch() && !bankVoices_.empty());

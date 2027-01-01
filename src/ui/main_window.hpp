@@ -12,11 +12,13 @@
 #include <QSettings>
 #include <QSpinBox>
 #include <QThread>
+#include <QTreeWidget>
 
 #include "midi_worker.hpp"
 #include "note_keyboard.hpp"
 #include "parameter_widget.hpp"
 #include "patch_editor.hpp"
+#include "voice_library.hpp"
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -33,6 +35,11 @@ public:
     bool openFile(const QString &path);
     bool saveFile(const QString &path);
     bool saveBankFile(const QString &path);
+
+    // Without this, or if it fails, there is no library.
+    void openLibrary(const QString &path);
+    // Files and folders.
+    void importVoices(const QStringList &paths);
 
     enum class Answer {
         Write, // to the synth; only from askToKeepBank
@@ -95,6 +102,12 @@ private:
     std::size_t writeIndex_ = 0; // these two: where a bank is being written
     Connection writeConnection_;
     QPushButton *initBank_, *writeBank_, *storeVoice_, *revertVoice_;
+    int lastPlace_ = 0; // where a voice was last taken from or stored in the bank
+    std::unique_ptr<VoiceLibrary> library_;
+    QDockWidget *libraryPanel_;
+    QLineEdit *librarySearch_;
+    QTreeWidget *libraryList_;
+    QLabel *libraryCount_;
     QMenu *viewMenu_;
     QAction *open_, *save_, *saveAs_;
     QString file_;      // empty: the voice has no file yet
@@ -111,6 +124,9 @@ private:
     QWidget *buildConnectionBar();
     QWidget *buildSelectBar();
     void buildBankPanel();
+    void buildLibraryPanel();
+    void showLibrary();
+    void loadLibraryVoice(qint64 id);
     QWidget *buildPages();
     QWidget *buildKeyboard();
     Connection connection() const;

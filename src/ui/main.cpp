@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QFile>
 #include <QMessageBox>
+#include <QStandardPaths>
 
 #include "main_window.hpp"
 #include "midi/winmm_backend.hpp"
@@ -26,6 +27,7 @@ int main(int argc, char **argv)
         MainWindow window(device, [&](int channel) { return registry.create(device, channel); }, synth::winmmBackend());
         QSettings settings;
         window.loadSettings(settings);
+        window.openLibrary(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/library.sqlite");
         window.show();
         const int result = QApplication::exec();
 
