@@ -36,6 +36,8 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Compare (A/B) is tested only against the simulated synth.
 - Renaming in the library is tested automatically only; it does not involve the synth.
 - Launch Control XL 3 as a controller: works with the real one and the real TX81Z.
+- Proteus 2000: `p2k_cli` reads identity, ROMs, presets and names from the real synth (over
+  WIDI). Nothing has been sent to it that changes anything; there is no driver yet.
 - Missing: TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
@@ -73,12 +75,13 @@ depend only on `core`.
   - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED, VMEM, voice selection)
   - `tx81z.json`: parameters, banks and preset names (all 128 as read
     from the real synth; the manual misspells some); operators use a template with instances
+  - `proteus2000_protocol.hpp`: requests to a Proteus 2000 and its replies; not a SynthDriver yet
   - `yamaha4op_fm.hpp`: algorithms, frequencies and waveforms, for drawing and display
 - `src/controllers/launch_control_xl3.hpp`: messages of the MIDI controller, no synth or Qt
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
   (input) and WinMM directly (output)
 - `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, write, set,
-  send);
+  send) and `p2k_cli` (list, info, preset, names; changes nothing in the synth);
   Windows only
 - `src/ui/`: Qt UI. MainWindow builds the controls from the description (`page` =
   tab, `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does
@@ -190,11 +193,28 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
   limits (0.50-27.57, 8-32640 Hz) are in the manual. Compare with the synth's display.
 - The 50 ms message gap is a starting guess.
 
+## Proteus 2000 protocol facts
+
+From E-mu's "Proteus Family System Exclusive Specification 2.2"; items marked (E) are from
+Edisyn's source only. The rest of this section was seen on the real synth here: device ID 18,
+firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instruments).
+
+- Header `F0 18 0F id 55 command`. Values are 14 bits, least significant 7 first, signed.
+- The edit buffer is preset 16383 of ROM 0 (E, reading confirmed). User memory is ROM 0.
+- There is no bank dump: one preset at a time, 1607 bytes in 8 messages, 0.93 s open loop. A
+  name takes about 0.1 s.
+- Data: name (16 bytes), then 52 common, 19 reserved (arpeggiator (E)), 16 effects, 20 links and
+  4 layers of 31 general, 3 filter, 10 LFO, 42 envelope and 72 patchcord values, in the order
+  of the parameter ids. The header states the counts. The last envelope value is junk (E).
+- Not tried yet (E): parameter edits stop working after a preset was sent until an extra
+  message is sent; a long stream of edits is too much for the synth; the specification has
+  wrong ranges; a pause of 150 ms is needed between the packets of a preset that is sent.
+- User presets are in flash memory, which wears out (E): never use one as scratch space.
+
 ## Unverified, check the MIDI implementation charts first
 
 - JV-1080/2080: address-mapped Roland SysEx (RQ1/DT1), about 40 ms between
   packets. Needs block addresses added to the description format.
-- Proteus 2000: numbered 14-bit parameters; dumps can use a packet handshake.
 
 ## Prior art
 
