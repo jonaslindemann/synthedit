@@ -7,11 +7,19 @@
 
 #include "core/synthcore.hpp"
 
-// A list for named values, otherwise a slider with a number box.
+// A list for named values, otherwise a number box, if wanted with a slider.
 class ParameterWidget : public QWidget {
     Q_OBJECT
 public:
-    explicit ParameterWidget(const synth::ParameterDef &def, QWidget *parent = nullptr);
+    enum class Style {
+        SliderAndNumber,
+        Number
+    };
+    explicit ParameterWidget(const synth::ParameterDef &def, Style style = Style::SliderAndNumber,
+                             QWidget *parent = nullptr);
+
+    // Identifies one drag with the mouse, here or elsewhere.
+    static int newGesture();
 
     // Shows a raw value without reporting an edit.
     void setValue(int raw);

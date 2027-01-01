@@ -1,6 +1,7 @@
 #include "main_window.hpp"
 
 #include <QCloseEvent>
+#include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QGuiApplication>
@@ -12,6 +13,7 @@
 #include <QInputDialog>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QRegularExpressionValidator>
 #include <QSaveFile>
@@ -66,7 +68,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     auto *central = new QWidget;
     central->setFocusPolicy(Qt::ClickFocus); // a click beside the name ends typing
     auto *layout = new QVBoxLayout(central);
-    layout->addWidget(buildConnectionBar());
+    buildMidiDialog();
 
     name_ = new QLineEdit;
     name_->setObjectName("voiceName");
@@ -81,11 +83,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     name_->setMaximumWidth(QFontMetrics(font).horizontalAdvance('W') * (name_->maxLength() + 2));
     connect(name_, &QLineEdit::editingFinished, this, [this] { editor_.setName(name_->text().toStdString()); });
     connect(name_, &QLineEdit::returnPressed, name_, &QWidget::clearFocus);
-    auto *nameRow = new QHBoxLayout;
-    nameRow->addWidget(name_);
-    nameRow->addStretch(1);
-    nameRow->addWidget(buildSelectBar());
-    layout->addLayout(nameRow);
+    layout->addWidget(buildTopBar());
 
     message_ = new QLabel;
     message_->setObjectName("message");
@@ -96,8 +94,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     layout->addWidget(pages_, 1);
     layout->addWidget(buildKeyboard());
     setCentralWidget(central);
-    buildBankPanel();
-    buildLibraryPanel();
+    buildVoicesPanel();
 
     connect(&editor_, &PatchEditor::loaded, this, &MainWindow::showPatch);
     connect(&editor_, &PatchEditor::replaced, this, [this] {
@@ -108,7 +105,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
             QMetaObject::invokeMethod(worker_, [w = worker_, patch = *editor_.patch()] { w->queueVoice(patch); });
     });
     connect(&editor_, &PatchEditor::valueChanged, this, [this](int index, int raw) {
-        widgets_[static_cast<std::size_t>(index)]->setValue(raw);
+        showValue(static_cast<std::size_t>(index), raw);
         keepEditInBank();
         if (live_)
             QMetaObject::invokeMethod(
@@ -188,8 +185,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     connect(worker_, &MidiWorker::voiceRead, this,
             [this](const std::shared_ptr<Patch> &patch) { onVoiceRead(*patch); });
     connect(worker_, &MidiWorker::voiceSelected, this, [this](const std::shared_ptr<Patch> &patch) {
-        const auto from =
-            place(QString::fromStdString(device_->banks[bank_->currentIndex()].id), number_->currentIndex());
+        const auto from = place(QString::fromStdString(device_->banks[presetBank()].id), presetList_->currentRow());
         if (!std::exchange(loadingInto_, false))
         {
             showVoice(*patch, tr("Loaded voice %1.").arg(from));
@@ -214,7 +210,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
                     replaceBank(*voices, dump, live_ && !newConnection);
                     return;
                 }
-                const auto index = static_cast<std::size_t>(bank_->currentIndex());
+                const auto index = *readableBank();
                 const auto &bank = device_->banks[index];
                 const int home = sameBankOnSynth(index, reading_) ? home_ : -1;
                 if (home_ >= 0 && home < 0)
@@ -259,7 +255,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     thread_.start();
 
     refreshPorts();
-    message_->setText(tr("Choose the synth's MIDI ports and channel and read its voice, or open a voice file."));
+    message_->setText(tr("Read the synth's voice, or choose one on the left."));
     setState(false, false);
     updateTitle();
 }
@@ -276,137 +272,269 @@ MainWindow::~MainWindow()
     thread_.wait();
 }
 
-QWidget *MainWindow::buildConnectionBar()
+void MainWindow::buildMidiDialog()
+{
+    midiDialog_ = new QDialog(this);
+    midiDialog_->setWindowTitle(tr("MIDI settings"));
+    midiDialog_->setObjectName("midiDialog");
+    auto *form = new QFormLayout(midiDialog_);
+    in_ = new QComboBox;
+    in_->setObjectName("midiIn");
+    out_ = new QComboBox;
+    out_->setObjectName("midiOut");
+    channel_ = new QSpinBox;
+    channel_->setObjectName("channel");
+    channel_->setRange(1, 16);
+    for (auto *box : {in_, out_})
+    {
+        box->setMinimumContentsLength(28);
+        box->setPlaceholderText(tr("Choose a port"));
+        connect(box, &QComboBox::currentIndexChanged, this, &MainWindow::updateMidiButton);
+    }
+    connect(channel_, &QSpinBox::valueChanged, this, &MainWindow::updateMidiButton);
+    form->addRow(tr("&Input, from the synth:"), in_);
+    form->addRow(tr("&Output, to the synth:"), out_);
+    form->addRow(tr("&Channel:"), channel_);
+    auto *refresh = new QPushButton(tr("Look for ports again"));
+    refresh->setObjectName("refresh");
+    refresh->setAutoDefault(false);
+    connect(refresh, &QPushButton::clicked, this, &MainWindow::refreshPorts);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    buttons->addButton(refresh, QDialogButtonBox::ResetRole);
+    connect(buttons, &QDialogButtonBox::rejected, midiDialog_, &QDialog::accept);
+    form->addRow(buttons);
+}
+
+// The voice on the left, the synth on the right.
+QWidget *MainWindow::buildTopBar()
 {
     auto *bar = new QWidget;
     auto *layout = new QHBoxLayout(bar);
     layout->setContentsMargins(0, 0, 0, 0);
-    const auto add = [&](const QString &text, QWidget *w, const char *name) {
-        auto *label = new QLabel(text);
-        label->setBuddy(w);
-        w->setObjectName(name);
-        layout->addWidget(label);
-        layout->addWidget(w);
-    };
-    in_ = new QComboBox;
-    out_ = new QComboBox;
-    channel_ = new QSpinBox;
-    channel_->setRange(1, 16);
-    for (auto *box : {in_, out_})
-    {
-        box->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-        box->setPlaceholderText(tr("Choose a port"));
-    }
-    add(tr("MIDI &in:"), in_, "midiIn");
-    add(tr("MIDI &out:"), out_, "midiOut");
-    add(tr("&Channel:"), channel_, "channel");
-    auto *refresh = new QPushButton(tr("Re&fresh ports"));
-    refresh->setObjectName("refresh");
+    layout->addWidget(name_);
+    saveButton_ = new QPushButton(tr("Save"));
+    saveButton_->setObjectName("save");
+    auto *menu = new QMenu(saveButton_);
+    menu->addActions({storeVoice_, addToLibrary_, saveAs_});
+    saveButton_->setMenu(menu);
+    layout->addWidget(saveButton_);
+    layout->addStretch(1);
     read_ = new QPushButton(tr("&Read voice"));
     read_->setObjectName("read");
-    layout->addWidget(refresh);
-    layout->addStretch(1);
+    read_->setToolTip(tr("Gets the voice that the synth is playing"));
+    connect(read_, &QPushButton::clicked, this, &MainWindow::readVoice);
     layout->addWidget(read_);
     send_ = new QPushButton(tr("&Send voice"));
     send_->setObjectName("send");
-    layout->addWidget(send_);
+    send_->setToolTip(tr("Makes the synth play the voice in this window"));
     connect(send_, &QPushButton::clicked, this, [this] { sendVoice(); });
-    connect(refresh, &QPushButton::clicked, this, &MainWindow::refreshPorts);
-    connect(read_, &QPushButton::clicked, this, &MainWindow::readVoice);
+    layout->addWidget(send_);
+    layout->addSpacing(8);
+    midiButton_ = new QPushButton;
+    midiButton_->setObjectName("midi");
+    connect(midiButton_, &QPushButton::clicked, midiDialog_, &QDialog::open);
+    layout->addWidget(midiButton_);
     return bar;
 }
 
-QWidget *MainWindow::buildSelectBar()
+void MainWindow::updateMidiButton()
 {
-    selectBar_ = new QWidget;
-    auto *layout = new QHBoxLayout(selectBar_);
-    layout->setContentsMargins(0, 0, 0, 0);
-    bank_ = new QComboBox;
-    bank_->setObjectName("bank");
-    number_ = new QComboBox;
-    number_->setMinimumContentsLength(14);
-    number_->setMaxVisibleItems(16);
-    number_->setObjectName("number");
-    readBank_ = new QPushButton(tr("Read ban&k"));
-    readBank_->setObjectName("readBank");
-    const auto fitRange = [this](int bank) {
-        if (bank < 0)
-            return;
-        const int voice = std::max(number_->currentIndex(), 0);
-        number_->clear();
-        for (int i = 0; i < device_->banks[static_cast<std::size_t>(bank)].size; ++i)
-            number_->addItem(QString());
-        number_->setCurrentIndex(std::min(voice, number_->count() - 1));
-        updateVoiceNames();
-        const bool readable = !makeDriver_(0)->requestBank(static_cast<std::size_t>(bank)).empty();
-        readBank_->setEnabled(readable);
-        readBank_->setToolTip(readable ? tr("Reads all voices of this bank, to browse them or save them to a file")
-                                       : tr("The synth cannot send this bank in one go"));
-    };
-    connect(bank_, &QComboBox::currentIndexChanged, this, fitRange);
-    for (const auto &b : device_->banks)
-        bank_->addItem(QString::fromStdString(b.name));
-    auto *bankLabel = new QLabel(tr("&Bank:"));
-    bankLabel->setBuddy(bank_);
-    auto *numberLabel = new QLabel(tr("&Voice:"));
-    numberLabel->setBuddy(number_);
-    auto *load = new QPushButton(tr("&Load from synth"));
-    load->setObjectName("load");
-    load->setToolTip(tr("Selects this voice on the synth and reads it"));
-    connect(load, &QPushButton::clicked, this, &MainWindow::selectVoice);
-    connect(readBank_, &QPushButton::clicked, this, &MainWindow::readBank);
-    loadInto_ = new QPushButton(tr("Load &into list"));
-    loadInto_->setObjectName("loadInto");
-    connect(loadInto_, &QPushButton::clicked, this, &MainWindow::loadIntoSelected);
-    for (QWidget *w :
-         {static_cast<QWidget *>(bankLabel), static_cast<QWidget *>(bank_), static_cast<QWidget *>(numberLabel),
-          static_cast<QWidget *>(number_), static_cast<QWidget *>(load), static_cast<QWidget *>(loadInto_),
-          static_cast<QWidget *>(readBank_)})
-        layout->addWidget(w);
-    selectBar_->setVisible(!device_->banks.empty());
-    return selectBar_;
+    if (!midiButton_)
+        return; // still being built
+    QPixmap dot(20, 20);
+    dot.setDevicePixelRatio(2);
+    dot.fill(Qt::transparent);
+    {
+        QPainter painter(&dot);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(live_ ? QColor(0x2e, 0xa0, 0x43) : QColor(0x9a, 0x9a, 0x9a));
+        painter.drawEllipse(QRectF(1, 1, 8, 8));
+    }
+    midiButton_->setIcon(dot);
+    const auto c = connection();
+    midiButton_->setText(c.in.empty() || c.out.empty()
+                             ? tr("Set up MIDI...")
+                             : tr("%1, channel %2").arg(out_->currentText()).arg(channel_->value()));
+    midiButton_->setToolTip((live_ ? tr("The synth has the voice in this window and follows your changes.")
+                                   : tr("The synth does not follow this window. Read or send a voice to connect.")) +
+                            '\n' + tr("Click to change the MIDI settings."));
 }
 
-// Hidden until a bank is opened or read.
-void MainWindow::buildBankPanel()
+// What is used less, in a menu.
+QToolButton *MainWindow::moreButton(const QList<QAction *> &actions)
 {
+    auto *button = new QToolButton;
+    button->setText(tr("More"));
+    button->setPopupMode(QToolButton::InstantPopup);
+    auto *menu = new QMenu(button);
+    menu->addActions(actions);
+    button->setMenu(menu);
+    return button;
+}
+
+void MainWindow::buildVoicesPanel()
+{
+    voicesTabs_ = new QTabWidget;
+    voicesTabs_->setObjectName("voicesTabs");
+    voicesTabs_->setDocumentMode(true);
+    bankTab_ = buildBankTab();
+    presetTab_ = buildPresetTab();
+    libraryTab_ = buildLibraryTab();
+    voicesTabs_->addTab(bankTab_, tr("Bank"));
+    voicesTabs_->addTab(presetTab_, tr("Presets"));
+    voicesTabs_->addTab(libraryTab_, tr("Library"));
+    voicesTabs_->setTabVisible(voicesTabs_->indexOf(presetTab_), presetBank_->count() > 0);
+    voicesTabs_->setTabEnabled(voicesTabs_->indexOf(libraryTab_), false); // until there is one
+
+    voicesPanel_ = new QDockWidget(tr("Voices"));
+    voicesPanel_->setObjectName("voicesPanel");
+    voicesPanel_->setFeatures(QDockWidget::DockWidgetClosable);
+    voicesPanel_->setAllowedAreas(Qt::LeftDockWidgetArea);
+    voicesPanel_->setWidget(voicesTabs_);
+    addDockWidget(Qt::LeftDockWidgetArea, voicesPanel_);
+    auto *show = voicesPanel_->toggleViewAction();
+    show->setText(tr("&Voices"));
+    viewMenu_->insertAction(keyboardOn_, show);
+}
+
+void MainWindow::showTab(QWidget *tab)
+{
+    voicesTabs_->setCurrentWidget(tab);
+    voicesPanel_->show();
+}
+
+QWidget *MainWindow::buildBankTab()
+{
+    bankPages_ = new QStackedWidget;
+    auto *empty = new QWidget;
+    auto *layout = new QVBoxLayout(empty);
+    auto *text = new QLabel(tr("The voices stored in the synth appear here."));
+    text->setWordWrap(true);
+    layout->addWidget(text);
+    auto *read = new QPushButton(tr("Read bank from synth"));
+    connect(read, &QPushButton::clicked, readBank_, &QAction::trigger);
+    layout->addWidget(read);
+    auto *open = new QPushButton(tr("Open bank file..."));
+    connect(open, &QPushButton::clicked, open_, &QAction::trigger);
+    layout->addWidget(open);
+    layout->addStretch(1);
+    bankPages_->addWidget(empty);
+
     auto *content = new QWidget;
-    auto *layout = new QVBoxLayout(content);
+    layout = new QVBoxLayout(content);
+    auto *head = new QHBoxLayout;
+    bankTitle_ = new QLabel;
+    bankTitle_->setObjectName("bankTitle");
+    bankTitle_->setWordWrap(true);
+    bankTitle_->setTextFormat(Qt::PlainText);
+    head->addWidget(bankTitle_, 1);
+    head->addWidget(moreButton({readBank_, saveBank_, initBank_}));
+    layout->addLayout(head);
     bankList_ = new QListWidget;
     bankList_->setObjectName("bankVoices");
     bankList_->setAccessibleName(tr("Voices in the bank"));
     layout->addWidget(bankList_);
-    const auto add = [&](const QString &text, const char *name, const QString &tip, auto slot) {
-        auto *button = new QPushButton(text);
-        button->setObjectName(name);
-        button->setToolTip(tip);
-        layout->addWidget(button);
-        connect(button, &QPushButton::clicked, this, slot);
-        return button;
-    };
-    storeVoice_ = add(tr("S&tore voice in..."), "storeVoice", tr("Puts the voice being edited in a place in this list"),
-                      [this] { storeVoice(); });
-    revertVoice_ = add(tr("Re&vert voice"), "revertVoice", tr("Drops all changes to the selected voice"),
-                       [this] { revertVoice(); });
-    writeBank_ = add(tr("&Write bank to synth"), "writeBank", {}, [this] { writeBankToSynth(); });
-    add(tr("Save &bank as..."), "saveBank", tr("Saves all voices of the list to a file"), [this] { saveBankAs(); });
-    initBank_ =
-        add(tr("&Initialize bank..."), "initBank",
-            tr("Replaces all voices of the bank on the synth with the first one"), [this] { initializeBank(); });
+    writeButton_ = new QPushButton(tr("&Write bank to synth"));
+    writeButton_->setObjectName("writeButton");
+    connect(writeButton_, &QPushButton::clicked, writeBank_, &QAction::trigger);
+    layout->addWidget(writeButton_);
     const auto load = [this](QListWidgetItem *item) { loadBankVoice(bankList_->row(item)); };
     connect(bankList_, &QListWidget::itemClicked, this, load);
     connect(bankList_, &QListWidget::itemActivated, this, load); // Enter
+    bankList_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(bankList_, &QWidget::customContextMenuRequested, this, &MainWindow::showBankMenu);
+    bankPages_->addWidget(content);
+    return bankPages_;
+}
 
-    bankPanel_ = new QDockWidget;
-    bankPanel_->setObjectName("bankPanel");
-    bankPanel_->setFeatures(QDockWidget::DockWidgetClosable);
-    bankPanel_->setAllowedAreas(Qt::LeftDockWidgetArea);
-    bankPanel_->setWidget(content);
-    addDockWidget(Qt::LeftDockWidgetArea, bankPanel_);
-    bankPanel_->hide();
-    auto *show = bankPanel_->toggleViewAction();
-    show->setText(tr("&Bank"));
-    viewMenu_->addAction(show);
+void MainWindow::showBankMenu(const QPoint &position)
+{
+    const auto *item = bankList_->itemAt(position);
+    if (!item)
+        return;
+    const int row = bankList_->row(item);
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    auto *store = menu->addAction(editor_.patch() ? tr("Replace with \"%1\"").arg(displayName(*editor_.patch()))
+                                                  : tr("Replace with the voice in the window"),
+                                  this, [this, row] { storeVoiceAt(row); });
+    store->setObjectName("storeHere");
+    store->setEnabled(editor_.patch() && row != home_);
+    auto *revert = menu->addAction(tr("Revert changes"), this, [this, row] { revertVoice(row); });
+    revert->setObjectName("revertHere");
+    revert->setEnabled(bankChanged_[static_cast<std::size_t>(row)]);
+    // The right click selected the row, but the window still has the other voice.
+    bankList_->setCurrentRow(home_);
+    menu->popup(bankList_->viewport()->mapToGlobal(position));
+}
+
+// Banks that the synth cannot send: their voices are loaded one by one.
+QWidget *MainWindow::buildPresetTab()
+{
+    auto *content = new QWidget;
+    auto *layout = new QVBoxLayout(content);
+    presetBank_ = new QComboBox;
+    presetBank_->setObjectName("presetBank");
+    presetBank_->setAccessibleName(tr("Preset bank"));
+    layout->addWidget(presetBank_);
+    presetList_ = new QListWidget;
+    presetList_->setObjectName("presets");
+    presetList_->setAccessibleName(tr("Presets"));
+    layout->addWidget(presetList_);
+    connect(presetBank_, &QComboBox::currentIndexChanged, this, [this] {
+        const auto &bank = device_->banks[presetBank()];
+        presetList_->clear();
+        for (int i = 0; i < bank.size; ++i)
+        {
+            auto text = place(QString::fromStdString(bank.id), i);
+            if (static_cast<std::size_t>(i) < bank.voices.size())
+                text += "  " + QString::fromStdString(bank.voices[static_cast<std::size_t>(i)]);
+            presetList_->addItem(text);
+        }
+    });
+    const auto driver = makeDriver_(0);
+    for (std::size_t i = 0; i < device_->banks.size(); ++i)
+        if (driver->requestBank(i).empty())
+            presetBank_->addItem(tr("Bank %1").arg(QString::fromStdString(device_->banks[i].name)),
+                                 static_cast<int>(i));
+    connect(presetList_, &QListWidget::itemClicked, this, &MainWindow::loadPreset);
+    connect(presetList_, &QListWidget::itemActivated, this, &MainWindow::loadPreset); // Enter
+    presetList_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(presetList_, &QWidget::customContextMenuRequested, this, &MainWindow::showPresetMenu);
+    return content;
+}
+
+void MainWindow::showPresetMenu(const QPoint &position)
+{
+    auto *item = presetList_->itemAt(position);
+    if (!item)
+        return;
+    presetList_->setCurrentItem(item);
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    menu->addAction(tr("Load"), this, &MainWindow::loadPreset);
+    auto *into = menu->addAction(home_ >= 0 ? tr("Load into %1").arg(place(bankPrefix_, home_))
+                                            : tr("Load into bank (click a voice there first)"),
+                                 this, &MainWindow::loadPresetInto);
+    into->setObjectName("loadInto");
+    into->setEnabled(home_ >= 0);
+    menu->popup(presetList_->viewport()->mapToGlobal(position));
+}
+
+std::size_t MainWindow::presetBank() const
+{
+    return static_cast<std::size_t>(presetBank_->currentData().toInt());
+}
+
+// The bank that the synth can send and receive, if any.
+std::optional<std::size_t> MainWindow::readableBank() const
+{
+    const auto driver = makeDriver_(0);
+    for (std::size_t i = 0; i < device_->banks.size(); ++i)
+        if (!driver->requestBank(i).empty())
+            return i;
+    return std::nullopt;
 }
 
 namespace {
@@ -438,7 +566,7 @@ void markFavourite(QTreeWidgetItem *item, bool favourite)
 
 } // namespace
 
-void MainWindow::buildLibraryPanel()
+QWidget *MainWindow::buildLibraryTab()
 {
     auto *content = new QWidget;
     auto *layout = new QVBoxLayout(content);
@@ -449,7 +577,10 @@ void MainWindow::buildLibraryPanel()
     layout->addWidget(librarySearch_);
     onlyFavourites_ = new QCheckBox(tr("Favourites onl&y"));
     onlyFavourites_->setObjectName("onlyFavourites");
-    layout->addWidget(onlyFavourites_);
+    auto *head = new QHBoxLayout;
+    head->addWidget(onlyFavourites_, 1);
+    head->addWidget(moreButton({importFiles_, importFolder_, favourite_, deleteVoices_}));
+    layout->addLayout(head);
     connect(onlyFavourites_, &QCheckBox::toggled, this, &MainWindow::showLibrary);
     libraryList_ = new QTreeWidget;
     libraryList_->setObjectName("libraryVoices");
@@ -468,38 +599,18 @@ void MainWindow::buildLibraryPanel()
     libraryCount_ = new QLabel;
     libraryCount_->setObjectName("libraryCount");
     layout->addWidget(libraryCount_);
-    addVoice_ = new QPushButton(tr("Add voice to li&brary"));
-    addVoice_->setObjectName("addToLibrary");
-    addVoice_->setToolTip(tr("Adds the voice in the window"));
-    connect(addVoice_, &QPushButton::clicked, this, &MainWindow::addToLibrary);
-    layout->addWidget(addVoice_);
-    favourite_ = new QPushButton(tr("Fa&vourite"));
-    favourite_->setObjectName("favourite");
-    favourite_->setToolTip(tr("Marks or unmarks the selected voices as favourites"));
-    connect(favourite_, &QPushButton::clicked, this, [this] { toggleFavourites(libraryList_->selectedItems()); });
-    deleteVoices_ = new QPushButton(tr("Dele&te..."));
-    deleteVoices_->setObjectName("deleteVoices");
-    deleteVoices_->setToolTip(tr("Deletes the selected voices from the library"));
-    connect(deleteVoices_, &QPushButton::clicked, this, &MainWindow::deleteLibraryVoices);
+    libraryList_->addActions({favourite_, deleteVoices_});
+    libraryList_->setContextMenuPolicy(Qt::ActionsContextMenu);
+    connect(favourite_, &QAction::triggered, this, [this] { toggleFavourites(libraryList_->selectedItems()); });
+    connect(deleteVoices_, &QAction::triggered, this, &MainWindow::deleteLibraryVoices);
     connect(new QShortcut(QKeySequence::Delete, libraryList_, nullptr, nullptr, Qt::WidgetShortcut),
             &QShortcut::activated, this, &MainWindow::deleteLibraryVoices);
     connect(libraryList_, &QTreeWidget::itemSelectionChanged, this, &MainWindow::updateLibraryButtons);
-    auto *selectedRow = new QHBoxLayout;
-    selectedRow->addWidget(favourite_);
-    selectedRow->addWidget(deleteVoices_);
-    layout->addLayout(selectedRow);
-    auto *files = new QPushButton(tr("Import fi&les..."));
-    auto *folder = new QPushButton(tr("Import fol&der..."));
-    folder->setToolTip(tr("Imports all .syx files in a folder and its subfolders"));
-    auto *importRow = new QHBoxLayout;
-    importRow->addWidget(files);
-    importRow->addWidget(folder);
-    layout->addLayout(importRow);
-    connect(files, &QPushButton::clicked, this, [this] {
+    connect(importFiles_, &QAction::triggered, this, [this] {
         importVoices(QFileDialog::getOpenFileNames(this, tr("Import voices"), directory_,
                                                    tr("SysEx files (*.syx);;All files (*)")));
     });
-    connect(folder, &QPushButton::clicked, this, [this] {
+    connect(importFolder_, &QAction::triggered, this, [this] {
         if (const auto path = QFileDialog::getExistingDirectory(this, tr("Import voices"), directory_); !path.isEmpty())
             importVoices({path});
     });
@@ -518,17 +629,7 @@ void MainWindow::buildLibraryPanel()
             loadLibraryVoice(libraryId(item));
     });
 
-    libraryPanel_ = new QDockWidget(tr("Library"));
-    libraryPanel_->setObjectName("libraryPanel");
-    libraryPanel_->setFeatures(QDockWidget::DockWidgetClosable);
-    libraryPanel_->setAllowedAreas(Qt::RightDockWidgetArea);
-    libraryPanel_->setWidget(content);
-    addDockWidget(Qt::RightDockWidgetArea, libraryPanel_);
-    libraryPanel_->hide();
-    auto *show = libraryPanel_->toggleViewAction();
-    show->setText(tr("&Library"));
-    show->setEnabled(false); // until there is one
-    viewMenu_->addAction(show);
+    return content;
 }
 
 void MainWindow::openLibrary(const QString &path)
@@ -537,16 +638,14 @@ void MainWindow::openLibrary(const QString &path)
     {
         library_.reset();
         library_ = std::make_unique<VoiceLibrary>(path, device_);
-        libraryPanel_->toggleViewAction()->setEnabled(true);
         showLibrary();
     } catch (const std::exception &e)
     {
         library_.reset();
-        libraryPanel_->hide();
-        libraryPanel_->toggleViewAction()->setEnabled(false);
         message_->setText(
             tr("Cannot open %1. %2").arg(QDir::toNativeSeparators(path), QString::fromStdString(e.what())));
     }
+    voicesTabs_->setTabEnabled(voicesTabs_->indexOf(libraryTab_), library_ != nullptr);
     updateLibraryButtons();
 }
 
@@ -579,8 +678,9 @@ void MainWindow::showLibrary()
             if (selected.contains(libraryId(item)))
                 item->setSelected(true);
         const int all = library_->count();
-        libraryCount_->setText(all == 0 ? tr("The library is empty. Import files or add voices.")
-                                        : tr("%1 of %2 voices").arg(items.size()).arg(all));
+        libraryCount_->setText(all == 0
+                                   ? tr("The library is empty. Import files, or add the voice in the window with Save.")
+                                   : tr("%1 of %2 voices").arg(items.size()).arg(all));
     } catch (const std::exception &e)
     {
         message_->setText(QString::fromStdString(e.what()));
@@ -606,6 +706,7 @@ void MainWindow::importVoices(const QStringList &paths)
                               .arg(r.skipped.size())
                               .arg(QFileInfo(r.skipped.front()).fileName());
         message_->setText(text);
+        showTab(libraryTab_);
     } catch (const std::exception &e)
     {
         message_->setText(tr("Nothing was imported. %1").arg(QString::fromStdString(e.what())));
@@ -701,9 +802,9 @@ void MainWindow::deleteLibraryVoices()
 
 void MainWindow::updateLibraryButtons()
 {
-    const bool canAdd = library_ && editor_.patch() && !busy_;
-    addVoice_->setEnabled(canAdd);
-    addToLibrary_->setEnabled(canAdd);
+    addToLibrary_->setEnabled(library_ && editor_.patch() && !busy_);
+    importFiles_->setEnabled(library_ && !busy_);
+    importFolder_->setEnabled(library_ && !busy_);
     const bool selected = library_ && !libraryList_->selectedItems().isEmpty();
     favourite_->setEnabled(selected);
     deleteVoices_->setEnabled(selected);
@@ -735,26 +836,44 @@ void MainWindow::loadLibraryVoice(qint64 id)
     }
 }
 
-// One tab per page and one box per group, in the order of the description.
+// One tab per page and one box per group, in the order of the description. Parameters
+// on a page made for the synth are left out of these.
 QWidget *MainWindow::buildPages()
 {
     auto *tabs = new QTabWidget;
     tabs->setObjectName("pages");
+    const auto addTab = [tabs](QWidget *content, const QString &name) {
+        auto *scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(content);
+        tabs->addTab(scroll, name);
+    };
+    if (device_->driver == "yamaha4op")
+    {
+        fmPage_ = new FmPage(*device_);
+        connect(fmPage_, &FmPage::edited, &editor_, &PatchEditor::setValue);
+        addTab(fmPage_, tr("Editor"));
+    }
     std::map<std::string, QHBoxLayout *> pages;
     std::map<std::pair<std::string, std::string>, QFormLayout *> groups;
     for (std::size_t i = 0; i < device_->parameters.size(); ++i)
     {
         const auto &p = device_->parameters[i];
+        const auto report = [this, i](int raw, int gesture) { editor_.setValue(static_cast<int>(i), raw, gesture); };
+        if (fmPage_)
+            if (const auto it = fmPage_->widgets().find(i); it != fmPage_->widgets().end())
+            {
+                widgets_.push_back(it->second);
+                connect(it->second, &ParameterWidget::edited, this, report);
+                continue;
+            }
         auto &page = pages[p.page];
         if (!page)
         {
             auto *content = new QWidget;
             page = new QHBoxLayout(content);
-            auto *scroll = new QScrollArea;
-            scroll->setWidgetResizable(true);
-            scroll->setFrameShape(QFrame::NoFrame);
-            scroll->setWidget(content);
-            tabs->addTab(scroll, QString::fromStdString(p.page));
+            addTab(content, QString::fromStdString(p.page));
         }
         auto &group = groups[{p.page, p.group}];
         if (!group)
@@ -766,8 +885,7 @@ QWidget *MainWindow::buildPages()
         auto *widget = new ParameterWidget(p);
         group->addRow(QString::fromStdString(p.name), widget);
         widgets_.push_back(widget);
-        connect(widget, &ParameterWidget::edited, this,
-                [this, i](int raw, int gesture) { editor_.setValue(static_cast<int>(i), raw, gesture); });
+        connect(widget, &ParameterWidget::edited, this, report);
     }
     return tabs;
 }
@@ -775,38 +893,31 @@ QWidget *MainWindow::buildPages()
 QWidget *MainWindow::buildKeyboard()
 {
     auto *panel = new QWidget;
-    auto *layout = new QVBoxLayout(panel);
+    auto *layout = new QHBoxLayout(panel);
     layout->setContentsMargins(0, 0, 0, 0);
-    auto *bar = new QHBoxLayout;
-    layout->addLayout(bar);
-
-    keyboardOn_ = new QCheckBox(tr("Play notes with the &keyboard"));
-    keyboardOn_->setObjectName("keyboardOn");
-    keyboardOn_->setChecked(true);
-    bar->addWidget(keyboardOn_);
-    bar->addSpacing(16);
-    auto *label = new QLabel(tr("Oc&tave:"));
-    bar->addWidget(label);
+    auto *side = new QVBoxLayout;
+    layout->addLayout(side);
+    auto *label = new QLabel(tr("Oc&tave"));
+    side->addStretch(1);
+    side->addWidget(label);
     octave_ = new QSpinBox;
     octave_->setObjectName("octave");
     octave_->setRange(0, NoteKeyboard::kMaxOctave);
     octave_->setToolTip(tr("Also / and * on the number pad"));
     label->setBuddy(octave_);
-    bar->addWidget(octave_);
-    bar->addStretch(1);
+    side->addWidget(octave_);
+    side->addStretch(1);
 
     keyboard_ = new NoteKeyboard;
     keyboard_->setObjectName("keyboard");
-    layout->addWidget(keyboard_);
+    layout->addWidget(keyboard_, 1);
 
     octave_->setValue(keyboard_->octave());
     connect(octave_, &QSpinBox::valueChanged, keyboard_, &NoteKeyboard::setOctave);
     connect(keyboard_, &NoteKeyboard::octaveChanged, octave_, &QSpinBox::setValue);
-    connect(keyboardOn_, &QCheckBox::toggled, this, [this, label](bool on) {
+    connect(keyboardOn_, &QAction::toggled, this, [this, panel](bool on) {
         keyboard_->setPlaying(on);
-        for (QWidget *w :
-             {static_cast<QWidget *>(keyboard_), static_cast<QWidget *>(octave_), static_cast<QWidget *>(label)})
-            w->setVisible(on);
+        panel->setVisible(on);
     });
     const auto play = [this](int note, bool on) {
         QMetaObject::invokeMethod(worker_, [w = worker_, note, on] { w->sendNote(note, on); });
@@ -843,12 +954,11 @@ void MainWindow::loadSettings(const QSettings &settings)
         if (const int i = box->findText(settings.value(key).toString()); i >= 0)
             box->setCurrentIndex(i);
     channel_->setValue(settings.value("midi/channel", 0).toInt() + 1);
-    if (const int bank = settings.value("voice/bank", 0).toInt(); bank >= 0 && bank < bank_->count())
-        bank_->setCurrentIndex(bank);
-    if (const int voice = settings.value("voice/number", 1).toInt(); voice >= 1 && voice <= number_->count())
-        number_->setCurrentIndex(voice - 1);
+    if (const int i = presetBank_->findData(settings.value("voice/bank").toInt()); i >= 0)
+        presetBank_->setCurrentIndex(i);
     directory_ = settings.value("files/directory", directory_).toString();
-    libraryPanel_->setVisible(settings.value("library/visible", false).toBool());
+    voicesPanel_->setVisible(settings.value("voices/visible", true).toBool());
+    voicesTabs_->setCurrentIndex(settings.value("voices/tab", 0).toInt());
     octave_->setValue(settings.value("keyboard/octave", octave_->value()).toInt());
     keyboardOn_->setChecked(settings.value("keyboard/on", true).toBool());
     restoreGeometry(settings.value("window/geometry").toByteArray());
@@ -859,23 +969,37 @@ void MainWindow::saveSettings(QSettings &settings) const
     settings.setValue("midi/in", in_->currentText());
     settings.setValue("midi/out", out_->currentText());
     settings.setValue("midi/channel", channel_->value() - 1);
-    settings.setValue("voice/bank", bank_->currentIndex());
-    settings.setValue("voice/number", number_->currentIndex() + 1);
+    settings.setValue("voice/bank", presetBank_->currentData());
     settings.setValue("files/directory", directory_);
-    settings.setValue("library/visible", !libraryPanel_->isHidden());
+    settings.setValue("voices/visible", !voicesPanel_->isHidden());
+    settings.setValue("voices/tab", voicesTabs_->currentIndex());
     settings.setValue("keyboard/octave", octave_->value());
     settings.setValue("keyboard/on", keyboardOn_->isChecked());
     settings.setValue("window/geometry", saveGeometry());
 }
 
+// Every command is in the menus; the window itself shows only the most used ones.
 void MainWindow::buildMenus()
 {
+    const auto add = [this](QMenu *menu, const QString &text, const char *name, auto slot, const QString &tip = {}) {
+        auto *action = menu->addAction(text, this, slot);
+        action->setObjectName(name);
+        action->setToolTip(tip);
+        menu->setToolTipsVisible(true);
+        return action;
+    };
     auto *file = menuBar()->addMenu(tr("&File"));
     open_ = file->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::chooseFileToOpen);
-    save_ = file->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::save);
-    saveAs_ = file->addAction(tr("Save &As..."), QKeySequence("Ctrl+Shift+S"), this, &MainWindow::saveAs);
-    addToLibrary_ = file->addAction(tr("Add to &Library"), this, &MainWindow::addToLibrary);
-    addToLibrary_->setObjectName("addToLibraryAction");
+    file->addSeparator();
+    save_ = file->addAction(tr("&Save voice"), QKeySequence::Save, this, &MainWindow::save);
+    saveAs_ = file->addAction(tr("Save voice as &file..."), QKeySequence("Ctrl+Shift+S"), this, &MainWindow::saveAs);
+    saveBank_ = add(
+        file, tr("Save &bank as..."), "saveBank", [this] { saveBankAs(); },
+        tr("Saves all voices of the bank list to a file"));
+    file->addSeparator();
+    importFiles_ = file->addAction(tr("&Import files to library..."));
+    importFolder_ = file->addAction(tr("Import f&older to library..."));
+    importFolder_->setToolTip(tr("Imports all .syx files in a folder and its subfolders"));
     file->addSeparator();
     file->addAction(tr("E&xit"), this, &QWidget::close);
 
@@ -886,8 +1010,37 @@ void MainWindow::buildMenus()
     auto *redo = editor_.undoStack().createRedoAction(this);
     redo->setShortcut(QKeySequence::Redo);
     edit->addActions({undo, redo});
+    edit->addSeparator();
+    storeVoice_ = add(
+        edit, tr("Put voice in &bank..."), "storeVoice", [this] { storeVoice(); },
+        tr("Puts the voice in the window in a place in the bank list"));
+    addToLibrary_ = add(edit, tr("Add voice to &library"), "addToLibrary", [this] { addToLibrary(); });
+    revertVoice_ = add(
+        edit, tr("Re&vert voice"), "revertVoice", [this] { revertVoice(home_); },
+        tr("Drops all changes to the voice selected in the bank"));
+    edit->addSeparator();
+    favourite_ = edit->addAction(tr("Mark as &favourite, or unmark"));
+    favourite_->setObjectName("favourite");
+    deleteVoices_ = edit->addAction(tr("&Delete from library..."));
+    deleteVoices_->setObjectName("deleteVoices");
+
+    auto *synth = menuBar()->addMenu(tr("&Synth"));
+    readBank_ = add(
+        synth, tr("&Read bank from synth"), "readBank", [this] { readBank(); },
+        tr("Reads all voices stored in the synth"));
+    writeBank_ = add(synth, tr("&Write bank to synth"), "writeBank", [this] { writeBankToSynth(); });
+    initBank_ = add(
+        synth, tr("&Initialize bank..."), "initBank", [this] { initializeBank(); },
+        tr("Replaces all voices of the bank on the synth with the first one"));
+    synth->addSeparator();
+    synth->addAction(tr("&MIDI settings..."), this, [this] { midiDialog_->open(); });
 
     viewMenu_ = menuBar()->addMenu(tr("&View"));
+    keyboardOn_ = viewMenu_->addAction(tr("&Keyboard"));
+    keyboardOn_->setObjectName("keyboardOn");
+    keyboardOn_->setToolTip(tr("Play notes with the computer's keyboard and the mouse"));
+    keyboardOn_->setCheckable(true);
+    keyboardOn_->setChecked(true);
 }
 
 bool MainWindow::checkPorts()
@@ -896,6 +1049,7 @@ bool MainWindow::checkPorts()
     if (!c.in.empty() && !c.out.empty())
         return true;
     message_->setText(tr("Choose a MIDI input and output first."));
+    midiDialog_->open();
     return false;
 }
 
@@ -919,58 +1073,40 @@ void MainWindow::sendVoice(const QString &doneMessage)
                               [w = worker_, c = connection(), patch = *editor_.patch()] { w->sendVoice(c, patch); });
 }
 
-void MainWindow::selectVoice()
+void MainWindow::loadPreset()
 {
-    // The list may have a changed version, which must not be edited twice.
-    if (sameBankOnSynth(static_cast<std::size_t>(bank_->currentIndex()), connection()))
-    {
-        bankPanel_->show();
-        loadBankVoice(number_->currentIndex());
-        return;
-    }
+    // A double click also arrives here a second time, while the voice is being loaded.
     // Ask first: this replaces the synth's copy of the voice as well.
-    if (checkPorts() && mayDiscardChanges())
-        requestStoredVoice();
+    if (!busy_ && presetList_->currentRow() >= 0 && checkPorts() && mayDiscardChanges())
+        requestPreset();
 }
 
-// Replaces the voice selected in the bank list with a stored one, such as a preset.
-void MainWindow::loadIntoSelected()
+// Replaces the voice selected in the bank list.
+void MainWindow::loadPresetInto()
 {
-    const int from = number_->currentIndex();
-    if (sameBankOnSynth(static_cast<std::size_t>(bank_->currentIndex()), connection()))
-    {
-        // The list has it already, perhaps with changes.
-        editor_.replace(bankVoices_[static_cast<std::size_t>(from)], tr("Load %1").arg(place(bankPrefix_, from)));
-        message_->setText(tr("Loaded voice %1 into %2. Undo brings back the old voice.")
-                              .arg(place(bankPrefix_, from), place(bankPrefix_, home_)));
-        return;
-    }
-    if (!checkPorts())
+    if (busy_ || home_ < 0 || !checkPorts())
         return;
     loadingInto_ = true;
-    requestStoredVoice();
+    requestPreset();
 }
 
-void MainWindow::requestStoredVoice()
+void MainWindow::requestPreset()
 {
     setState(true, live_);
     message_->setText(tr("Loading the voice..."));
-    QMetaObject::invokeMethod(worker_,
-                              [w = worker_, c = connection(), bank = static_cast<std::size_t>(bank_->currentIndex()),
-                               number = number_->currentIndex()] { w->selectVoice(c, bank, number); });
+    QMetaObject::invokeMethod(worker_, [w = worker_, c = connection(), bank = presetBank(),
+                                        number = presetList_->currentRow()] { w->selectVoice(c, bank, number); });
 }
 
 void MainWindow::readBank()
 {
-    if (!checkPorts() || !mayDiscardBank([this] { readBank(); }))
+    const auto bank = readableBank();
+    if (!bank || !checkPorts() || !mayDiscardBank([this] { readBank(); }))
         return;
     setState(true, live_);
     message_->setText(tr("Reading the bank..."));
     reading_ = connection();
-    QMetaObject::invokeMethod(worker_,
-                              [w = worker_, c = connection(), bank = static_cast<std::size_t>(bank_->currentIndex())] {
-                                  w->readBank(c, bank);
-                              });
+    QMetaObject::invokeMethod(worker_, [w = worker_, c = connection(), bank = *bank] { w->readBank(c, bank); });
 }
 
 // prefix: put before the voice numbers.
@@ -992,7 +1128,8 @@ void MainWindow::showBank(std::vector<Patch> voices, const QByteArray &dump, con
         bankList_->addItem(QString());
         updateBankVoice(i);
     }
-    bankPanel_->show();
+    bankPages_->setCurrentIndex(1);
+    showTab(bankTab_);
 }
 
 void MainWindow::loadBankVoice(int row)
@@ -1024,7 +1161,14 @@ void MainWindow::showPatch()
     const auto &patch = *editor_.patch();
     name_->setText(QString::fromStdString(patch.name()));
     for (std::size_t i = 0; i < widgets_.size(); ++i)
-        widgets_[i]->setValue(patch.get(device_->parameters[i]));
+        showValue(i, patch.get(device_->parameters[i]));
+}
+
+void MainWindow::showValue(std::size_t index, int raw)
+{
+    widgets_[index]->setValue(raw);
+    if (fmPage_)
+        fmPage_->showValue(index, raw);
 }
 
 // As on the synth's display, e.g. I07.
@@ -1087,9 +1231,11 @@ void MainWindow::setState(bool busy, bool live)
     keyboard_->setEnabled(live && !busy); // also stops held notes
     send_->setEnabled(voice && !busy);
     read_->setEnabled(!busy);
-    selectBar_->setEnabled(!busy);
-    bankPanel_->widget()->setEnabled(!busy);
-    libraryPanel_->widget()->setEnabled(!busy);
+    saveButton_->setEnabled(voice && !busy);
+    midiButton_->setEnabled(!busy);
+    voicesTabs_->setEnabled(!busy);
+    readBank_->setEnabled(!busy && readableBank());
+    updateMidiButton();
     updateLibraryButtons();
     updateBankPanel();
     save_->setEnabled(voice);
@@ -1410,44 +1556,23 @@ void MainWindow::updateBankVoice(int row)
     item->setFont(font);
 }
 
-// The list of stored voices. Names of changeable ones are known once the bank was read.
-void MainWindow::updateVoiceNames()
-{
-    const auto bank = static_cast<std::size_t>(bank_->currentIndex());
-    const auto &fixed = device_->banks[bank].voices;
-    const bool read = bankFromSynth_ && bankIndex_ == bank;
-    for (int row = 0; row < number_->count(); ++row)
-    {
-        const auto i = static_cast<std::size_t>(row);
-        auto text = place({}, row);
-        if (!fixed.empty())
-            text += "  " + QString::fromStdString(fixed[i]);
-        else if (read && i < bankVoices_.size())
-            text += "  " + displayName(bankVoices_[i]);
-        if (number_->itemText(row) != text)
-            number_->setItemText(row, text);
-    }
-}
-
 void MainWindow::updateBankPanel()
 {
-    if (bank_->currentIndex() >= 0)
-        updateVoiceNames();
     if (home_ >= 0)
         lastPlace_ = home_;
     const auto changes = std::count(bankChanged_.begin(), bankChanged_.end(), true);
-    bankPanel_->setWindowTitle(changes == 0 ? bankName_ : tr("%1 - %2 changed").arg(bankName_).arg(changes));
-    storeVoice_->setEnabled(editor_.patch() && !bankVoices_.empty());
-    revertVoice_->setEnabled(home_ >= 0 && bankChanged_[static_cast<std::size_t>(home_)]);
-    writeBank_->setEnabled(bankFromSynth_ ? changes > 0 : placeForBankFile().has_value());
+    bankTitle_->setText(changes == 0 ? bankName_ : tr("%1 - %2 changed").arg(bankName_).arg(changes));
+    storeVoice_->setEnabled(editor_.patch() && !busy_);
+    saveBank_->setEnabled(!bankVoices_.empty() && !busy_);
+    revertVoice_->setEnabled(!busy_ && home_ >= 0 && bankChanged_[static_cast<std::size_t>(home_)]);
+    const bool writable = bankFromSynth_ ? changes > 0 : placeForBankFile().has_value();
+    writeBank_->setEnabled(writable && !busy_);
+    writeButton_->setVisible(writable);
     writeBank_->setToolTip(bankFromSynth_ ? tr("Stores the changed voices, marked with *, in the synth's memory")
                                           : tr("Replaces all voices in the synth's memory with these. Only possible "
                                                "with as many voices as the synth's bank has."));
-    initBank_->setEnabled(bankFromSynth_);
-    loadInto_->setEnabled(home_ >= 0);
-    loadInto_->setText(home_ >= 0 ? tr("Load &into %1").arg(place(bankPrefix_, home_)) : tr("Load &into list"));
-    loadInto_->setToolTip(home_ >= 0 ? tr("Replaces the voice selected in the bank list with this one")
-                                     : tr("Read or open a bank and click one of its voices first"));
+    writeButton_->setToolTip(writeBank_->toolTip());
+    initBank_->setEnabled(bankFromSynth_ && !busy_);
 }
 
 void MainWindow::keepEditInBank()
@@ -1463,24 +1588,40 @@ void MainWindow::keepEditInBank()
 
 void MainWindow::storeVoice()
 {
-    const int row = askForPlace();
-    if (row < 0)
+    if (bankVoices_.empty())
+    {
+        showTab(bankTab_);
+        message_->setText(tr("Read the bank first, then choose where in it to put the voice."));
         return;
+    }
+    if (const int row = askForPlace(); row >= 0)
+        storeVoiceAt(row);
+}
+
+void MainWindow::storeVoiceAt(int row)
+{
+    showTab(bankTab_);
     home_ = row;
     file_.clear();
     bankList_->setCurrentRow(row);
     keepEditInBank();
     const auto where = place(bankPrefix_, row);
     message_->setText(bankFromSynth_
-                          ? tr("The voice is in the list at %1. Use Write bank to synth to store it.").arg(where)
-                          : tr("The voice is in the list at %1. Use Save bank as to save it.").arg(where));
+                          ? tr("The voice is in the bank list at %1. Use Write bank to synth to store it.").arg(where)
+                          : tr("The voice is in the bank list at %1. Use Save bank as to save it.").arg(where));
 }
 
-void MainWindow::revertVoice()
+void MainWindow::revertVoice(int row)
 {
-    const auto i = static_cast<std::size_t>(home_);
+    const auto i = static_cast<std::size_t>(row);
     bankVoices_[i] = bankStored_[i];
-    updateBankVoice(home_);
+    updateBankVoice(row);
+    if (row != home_)
+    {
+        updateBankPanel();
+        updateTitle();
+        return;
+    }
     setHome(home_);
     if (live_)
         sendVoice();

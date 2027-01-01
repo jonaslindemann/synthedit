@@ -4,6 +4,7 @@
 #include <set>
 
 #include "devices/yamaha4op_driver.hpp"
+#include "devices/yamaha4op_fm.hpp"
 
 #define CHECK(x)                                                                                                       \
     do                                                                                                                 \
@@ -89,6 +90,31 @@ int main(int argc, char **argv)
     CHECK(!sender.pump(t0 + Millis(80))); // 101 bytes = 32 ms wire time + 50 ms gap
     CHECK(sender.pump(t0 + Millis(83)));
     CHECK(port.sent.back()[5] == 99);
+
+    // FM: the manual's text, example display and ranges.
+    using namespace fm;
+    CHECK(algorithms()[0].carriers == std::vector{1});
+    CHECK(algorithms()[4].links.size() == 2 && algorithms()[4].links[0].from == 4 && algorithms()[4].links[0].to == 3);
+    CHECK(algorithms()[5].links.size() == 3 && algorithms()[5].carriers.size() == 3);
+    CHECK(algorithms()[7].links.empty() && algorithms()[7].carriers.size() == 4);
+    for (const auto &a : algorithms())
+        for (int op = 1; op <= 4; ++op) // either heard or modulating
+        {
+            CHECK(a.isCarrier(op) !=
+                  std::any_of(a.links.begin(), a.links.end(), [&](const auto &l) { return l.from == op; }));
+            for (const auto &l : a.links) // modulators are drawn above
+                CHECK(l.from != op ||
+                      a.places[static_cast<std::size_t>(op - 1)][1] > a.places[static_cast<std::size_t>(l.to - 1)][1]);
+        }
+    CHECK(ratio(0, 0) == 0.5);
+    CHECK(ratio(4, 0) == 1);
+    CHECK(std::abs(ratio(63, 15) - 27.57) < 0.005);
+    for (int i = 1; i < 64; ++i)
+        CHECK(ratio(i, 0) > ratio(i - 1, 0));
+    CHECK(fixedFrequency(0, 0, 0) == 8 && fixedFrequency(63, 15, 0) == 255);
+    CHECK(fixedFrequency(0, 0, 7) == 1024 && fixedFrequency(63, 15, 7) == 32640);
+    CHECK(std::abs(waveform(0, 0.25) - 1) < 1e-9 && std::abs(waveform(0, 0.75) + 1) < 1e-9);
+    CHECK(waveform(2, 0.75) == 0 && waveform(6, 0.375) > 0.99);
 
     std::cout << "OK: " << device->parameters.size() << " parameters\n";
 }

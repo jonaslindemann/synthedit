@@ -31,6 +31,8 @@ All are connected through WIDI Bluetooth MIDI adapters.
   real TX81Z.
 - Adding the window's voice to the library, favourites and deleting work with the
   real TX81Z.
+- FM editor page (drawn algorithm, draggable envelope) and the tabbed side panel: tested
+  against the simulated synth; no result from the real one noted yet.
 - Missing: tags and renaming in the library, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
@@ -68,6 +70,7 @@ depend only on `core`.
   - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED, VMEM, voice selection)
   - `tx81z.json`: parameters, banks and preset names (all 128 as read
     from the real synth; the manual misspells some); operators use a template with instances
+  - `yamaha4op_fm.hpp`: algorithms, frequencies and waveforms, for drawing and display
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
   (input) and WinMM directly (output)
 - `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, write, set,
@@ -77,8 +80,10 @@ depend only on `core`.
   tab, `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does
   all MIDI on its own thread. NoteKeyboard plays notes from the computer keyboard
   (Renoise layout, by scan code, through an application event filter) or the mouse;
-  notes bypass PacedSender so that they are not late. Nothing in it is specific to
-  the TX81Z except `main.cpp`. VoiceLibrary keeps the library in SQLite through Qt Sql
+  notes bypass PacedSender so that they are not late. Specific to
+  some synths are `main.cpp` and FmPage (with fm_views), the editor page for descriptions
+  with the driver `yamaha4op`: one operator at a time, algorithm and envelope drawn. Parameters it
+  does not show, and those of other synths, get generated pages. VoiceLibrary keeps the library in SQLite through Qt Sql
   (`library.sqlite` in the user's application data folder).
 - `tests/`: need no hardware; `fake_tx81z.hpp` is a simulated synth
 
@@ -98,6 +103,11 @@ depend only on `core`.
   the name; every file it was found in is noted. Voices with impossible values are left
   out. Adding a sound the library has changes nothing. Change `kVersion` and add a migration when changing the tables.
 
+- Window layout: one row on top (voice name, Save menu, read, send, MIDI button), one side
+  panel with the tabs Bank, Presets and Library, then the editor and keyboard. MIDI ports are
+  in a dialog. Every command is in the menus; a tab shows at most one button, and only when it
+  can do something. Actions on one voice of a list are in its right-click menu. Add new
+  commands to the menus, not as buttons.
 - The UI is "live" while the synth is known to hold the window's voice; only then
   are edits sent. A failure ends that but keeps the voice in the window.
 - Selecting a stored voice: see Selector in the Yamaha driver. It reads the
@@ -112,7 +122,7 @@ depend only on `core`.
 - Writing a bank overwrites stored voices: ask first, offer a backup, read back. The UI
   only overwrites a bank it has shown, on the connection it came from. Memory Protect
   (system setup byte 8) is never changed for the user.
-- "Load into I07" loads a stored voice, such as a preset, over the selected voice of the
+- "Load into I07" (right click on a preset) loads it over the selected voice of the
   bank list. It is an edit that can be undone.
 - Writing a bank file first reads the synth's bank, to offer a backup and to detect
   changes until it is overwritten. The list then becomes the synth's bank.
@@ -151,6 +161,9 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
   Both lead to utility mode, where program changes are ignored; the remote PLAY
   switch (`F0 43 1n 13 44 7F F7`, then 00) leads back. In play mode it toggles to
   performances.
+- Algorithms 1, 5, 6 and 8 agree with the manual; 2, 3, 4 and 7 come from how the sound chip
+  family is documented. Frequency ratios and fixed frequencies are computed; only their
+  limits (0.50-27.57, 8-32640 Hz) are in the manual. Compare with the synth's display.
 - The 50 ms message gap is a starting guess.
 
 ## Unverified, check the MIDI implementation charts first
@@ -167,6 +180,6 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-Organising the library: tags. The TX81Z is connected through the
+Dark theme with one accent colour, then tags and renaming in the library. The TX81Z is connected through the
 WIDI Uhost. `.syx` files are ignored by git; the factory banks are in `assets/banks/`
 on the developer's computer only.

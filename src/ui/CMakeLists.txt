@@ -1,6 +1,8 @@
 qt_standard_project_setup()
 
 add_library(synthedit_ui STATIC
+  fm_page.cpp fm_page.hpp
+  fm_views.cpp fm_views.hpp
   main_window.cpp main_window.hpp
   midi_worker.cpp midi_worker.hpp
   note_keyboard.cpp note_keyboard.hpp

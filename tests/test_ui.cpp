@@ -1,5 +1,7 @@
 // Drives the real window against a simulated TX81Z; needs no hardware.
 #include <QAction>
+#include <QMenu>
+#include <QPainter>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -115,9 +117,58 @@ class TestUi : public QObject {
             focus->clearFocus();
         played();
     }
+    QAction *action(const char *name)
+    {
+        auto *a = window_->findChild<QAction *>(name);
+        if (!a)
+            qFatal("no action %s", name);
+        return a;
+    }
     QAction *undo()
     {
-        return window_->findChild<QAction *>("undo");
+        return action("undo");
+    }
+    void idle()
+    {
+        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 9000);
+    }
+    QString tab()
+    {
+        auto *tabs = find<QTabWidget>("voicesTabs");
+        return tabs->tabText(tabs->currentIndex());
+    }
+    void showTab(int index)
+    {
+        find<QTabWidget>("voicesTabs")->setCurrentIndex(index);
+    }
+    // Chooses from the menu of a right click on a row. Returns the item's text, or nothing if
+    // it cannot be chosen.
+    QString rightClick(QListWidget *list, int row, const char *name)
+    {
+        list->scrollToItem(list->item(row));
+        emit list->customContextMenuRequested(list->visualItemRect(list->item(row)).center());
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu)
+            qFatal("no menu");
+        auto *a = menu->findChild<QAction *>(name);
+        if (!a)
+            qFatal("no menu item %s", name);
+        const auto text = a->isEnabled() ? a->text() : QString();
+        menu->close();
+        a->trigger(); // does nothing if disabled
+        idle();
+        return text;
+    }
+    // Clicks a preset; bank 0 is A.
+    void loadPreset(int bank, int number)
+    {
+        showTab(1);
+        find<QComboBox>("presetBank")->setCurrentIndex(bank);
+        auto *list = find<QListWidget>("presets");
+        auto *item = list->item(number - 1);
+        list->scrollToItem(item);
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(item).center());
+        idle();
     }
 
 private slots:
@@ -195,6 +246,20 @@ private slots:
         choose("Silent");
         find<QPushButton>("refresh")->click();
         QCOMPARE(find<QComboBox>("midiIn")->currentText(), "Silent");
+
+        // The button says which, and opens the settings; so does a try without ports.
+        auto *button = find<QPushButton>("midi");
+        QCOMPARE(button->text(), "Silent, channel 3");
+        auto *dialog = find<QDialog>("midiDialog");
+        QVERIFY(!dialog->isVisible());
+        button->click();
+        QVERIFY(dialog->isVisible());
+        dialog->accept();
+        find<QComboBox>("midiOut")->setCurrentIndex(-1);
+        QCOMPARE(button->text(), "Set up MIDI...");
+        find<QPushButton>("read")->click();
+        QVERIFY(dialog->isVisible());
+        QVERIFY(message().startsWith("Choose a MIDI input"));
     }
 
     void showsVoice()
@@ -210,7 +275,7 @@ private slots:
         QVERIFY(!undo()->isEnabled()); // showing a voice is not an edit
         if (const auto path = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !path.isEmpty())
         {
-            auto *tabs = window_->findChild<QTabWidget *>();
+            auto *tabs = find<QTabWidget>("pages");
             for (int i = 0; i < tabs->count(); ++i)
             {
                 tabs->setCurrentIndex(i);
@@ -236,6 +301,113 @@ private slots:
         QCOMPARE(control<QSpinBox>("algorithm")->value(), 5);
         read();
         QCOMPARE(control<QSpinBox>("algorithm")->value(), 5);
+    }
+
+    void drawsOperators()
+    {
+        read();
+        window_->activateWindow();
+        auto *stack = find<QStackedWidget>("operators");
+        auto *algorithm = find<AlgorithmView>("algorithmView");
+        auto *envelope = find<EnvelopeView>("envelope1");
+        QVERIFY(find<OperatorCard>("card1")->accessibleDescription().startsWith("Carrier")); // algorithm 5
+        QVERIFY(envelope->isVisible());
+        QVERIFY(!control<QSpinBox>("op2.level")->isVisible());
+
+        // Selecting in the drawing and with the cards.
+        QTest::mouseClick(algorithm, Qt::LeftButton, {}, algorithm->operatorRect(4).center().toPoint());
+        QCOMPARE(stack->currentIndex(), 3);
+        QVERIFY(control<QSpinBox>("op4.level")->isVisible());
+        QVERIFY(find<OperatorCard>("card4")->isChecked());
+        QVERIFY(find<OperatorCard>("card4")->accessibleDescription().startsWith("Modulator"));
+        control<QSpinBox>("algorithm")->setValue(8);
+        QVERIFY(find<OperatorCard>("card4")->accessibleDescription().startsWith("Carrier"));
+        QPixmap sheet(algorithm->width() * 4, algorithm->height() * 2);
+        for (int i = 1; i <= 8; ++i) // everything is inside the drawing and apart
+        {
+            control<QSpinBox>("algorithm")->setValue(i);
+            for (int a = 1; a <= 4; ++a)
+            {
+                QVERIFY(QRectF(algorithm->rect()).contains(algorithm->operatorRect(a)));
+                for (int b = 1; b < a; ++b)
+                    QVERIFY(!algorithm->operatorRect(a).intersects(algorithm->operatorRect(b)));
+            }
+            QPainter(&sheet).drawPixmap((i - 1) % 4 * algorithm->width(), (i - 1) / 4 * algorithm->height(),
+                                        algorithm->grab());
+        }
+        QTest::mouseClick(find<OperatorCard>("card1"), Qt::LeftButton);
+        QCOMPARE(stack->currentIndex(), 0);
+
+        // The frequency in numbers.
+        control<QSpinBox>("op1.ratio")->setValue(8);
+        QCOMPARE(find<QGroupBox>("frequency1")->title(), "Frequency: note x 2.00");
+        QVERIFY(!control<QSpinBox>("op1.fixedRange")->isEnabled());
+        control<QComboBox>("op1.fixed")->setCurrentIndex(1);
+        QCOMPARE(find<QGroupBox>("frequency1")->title(), "Frequency: 32 Hz");
+        QVERIFY(control<QSpinBox>("op1.fixedRange")->isEnabled());
+
+        // Dragging.
+        control<QSpinBox>("op1.attack")->setValue(20);
+        control<QSpinBox>("op1.decay1")->setValue(20);
+        control<QSpinBox>("op1.decay1Level")->setValue(10);
+        control<QSpinBox>("op1.decay2")->setValue(5);
+        control<QSpinBox>("op1.release")->setValue(8);
+        const auto drag = [&](std::size_t point, QPoint by) {
+            const auto from = envelope->points()[point].toPoint();
+            QTest::mousePress(envelope, Qt::LeftButton, {}, from);
+            for (int i = 1; i <= 5; ++i)
+                QTest::mouseMove(envelope, from + by * i / 5);
+            QTest::mouseRelease(envelope, Qt::LeftButton, {}, from + by);
+        };
+        const auto values = [&] {
+            QList<int> all;
+            for (const auto *id : {"op1.attack", "op1.decay1", "op1.decay1Level", "op1.decay2", "op1.release"})
+                all << control<QSpinBox>(id)->value();
+            return all;
+        };
+        const QList<int> start{20, 20, 10, 5, 8};
+        for (std::size_t i = 1; i < 5; ++i) // a click changes nothing
+        {
+            drag(i, {});
+            QCOMPARE(values(), start);
+        }
+        drag(1, {2000, 0});
+        QCOMPARE(values(), (QList<int>{0, 20, 10, 5, 8}));
+        undo()->trigger();
+        drag(1, {-2000, 50});
+        QCOMPARE(values(), (QList<int>{31, 20, 10, 5, 8}));
+        undo()->trigger();
+        drag(2, {2000, -2000}); // rate and level, as one step
+        QCOMPARE(values(), (QList<int>{20, 0, 15, 5, 8}));
+        undo()->trigger();
+        QCOMPARE(values(), start);
+        drag(3, {0, 2000});
+        QCOMPARE(values(), (QList<int>{20, 20, 10, 31, 8}));
+        undo()->trigger();
+        drag(4, {2000, 0});
+        QCOMPARE(values(), (QList<int>{20, 20, 10, 5, 1}));
+        drag(4, {-2000, 0});
+        QCOMPARE(values(), (QList<int>{20, 20, 10, 5, 15}));
+        drag(0, {50, -50}); // not a handle
+        QCOMPARE(values(), (QList<int>{20, 20, 10, 5, 15}));
+        read(); // the synth got it
+        QCOMPARE(values(), (QList<int>{20, 20, 10, 5, 15}));
+
+        // All of it fits beside the bank.
+        action("readBank")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
+        QTest::qWait(50);
+        if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+        {
+            QVERIFY(sheet.save(shot + "algorithms.png"));
+            QVERIFY(window_->grab().save(shot + "editor.png"));
+        }
+        const auto *page = window_->findChild<FmPage *>();
+        if (QGuiApplication::platformName() == "windows") // the offscreen one has wider fonts
+        {
+            QCOMPARE_LE(page->width(), page->parentWidget()->width());
+            QCOMPARE_LE(page->height(), page->parentWidget()->height());
+        }
     }
 
     void dragIsOneUndoStep()
@@ -404,15 +576,11 @@ private slots:
 
     void loadsStoredVoices()
     {
-        auto *load = find<QPushButton>("load");
-        const auto choose = [&](int bank, int number) {
-            find<QComboBox>("bank")->setCurrentIndex(bank);
-            find<QComboBox>("number")->setCurrentIndex(number - 1);
-            load->click();
-            QVERIFY(!load->isEnabled());
-            QTRY_VERIFY_WITH_TIMEOUT(load->isEnabled(), 8000);
-        };
-        choose(1, 5); // also connects
+        auto *presets = find<QListWidget>("presets");
+        find<QComboBox>("presetBank")->setCurrentIndex(3);
+        QCOMPARE(presets->count(), 32);
+        QCOMPARE(presets->item(31)->text(), "D32  Efem Toms");
+        loadPreset(0, 5); // also connects
         QCOMPARE(voice(), "A5");
         QVERIFY(message().startsWith("Loaded voice A05."));
         QVERIFY(find<NoteKeyboard>("keyboard")->isEnabled());
@@ -421,9 +589,7 @@ private slots:
         // Cancel keeps the voice here and on the synth.
         control<QSpinBox>("op1.level")->setValue(77);
         answer_ = MainWindow::Answer::Cancel;
-        find<QComboBox>("bank")->setCurrentIndex(4);
-        load->click();
-        QVERIFY(load->isEnabled());
+        loadPreset(3, 1);
         QCOMPARE(asked_, 1);
         read();
         QCOMPARE(asked_, 1);
@@ -431,14 +597,14 @@ private slots:
         QCOMPARE(control<QSpinBox>("op1.level")->value(), 77);
 
         answer_ = MainWindow::Answer::Discard;
-        choose(4, 32);
+        loadPreset(3, 32);
         QCOMPARE(asked_, 2);
         QCOMPARE(voice(), "D32");
         read();
         QCOMPARE(voice(), "D32");
 
-        this->choose("Silent");
-        choose(0, 1);
+        choose("Silent");
+        loadPreset(0, 1);
         QCOMPARE(voice(), "D32"); // still here, but not connected
         QVERIFY(message().contains("No answer"));
         QVERIFY(!find<NoteKeyboard>("keyboard")->isEnabled());
@@ -449,8 +615,7 @@ private slots:
         QTemporaryDir dir;
         const auto path = dir.filePath("bank.syx");
         auto *list = find<QListWidget>("bankVoices");
-        auto *panel = find<QDockWidget>("bankPanel");
-        auto *button = find<QPushButton>("readBank");
+        auto *button = action("readBank");
         const auto click = [&](int row) {
             auto *item = list->item(row);
             list->scrollToItem(item);
@@ -458,20 +623,19 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
         };
         const auto readBank = [&] {
-            button->click();
+            button->trigger();
             QVERIFY(!button->isEnabled());
             QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 5000);
         };
-        QVERIFY(!panel->isVisible());
-        find<QComboBox>("bank")->setCurrentIndex(1);
-        QVERIFY(!button->isEnabled()); // presets cannot be requested
-        find<QComboBox>("bank")->setCurrentIndex(0);
+        QVERIFY(!list->isVisible());
+        showTab(1);
 
         // From the synth; the voice being edited stays, here and there.
         read();
         control<QSpinBox>("op1.level")->setValue(77);
         readBank();
-        QVERIFY(panel->isVisible());
+        QVERIFY(list->isVisible());
+        QCOMPARE(tab(), "Bank");
         QCOMPARE(list->count(), 32);
         QCOMPARE(list->item(6)->text(), "I07  I7");
         QCOMPARE(voice(), "LatelyTest");
@@ -527,7 +691,7 @@ private slots:
         QVERIFY(window_->openFile(path));
         list = find<QListWidget>("bankVoices");
         click(3);
-        button = find<QPushButton>("readBank");
+        button = action("readBank");
         readBank();
         QCOMPARE(voice(), "I4");
         QVERIFY(!find<NoteKeyboard>("keyboard")->isEnabled());
@@ -536,8 +700,8 @@ private slots:
     void initializesBank()
     {
         auto *list = find<QListWidget>("bankVoices");
-        auto *init = find<QPushButton>("initBank");
-        auto *readBank = find<QPushButton>("readBank");
+        auto *init = action("initBank");
+        auto *readBank = action("readBank");
         QString question;
         answer_ = MainWindow::Answer::Cancel;
         window_->askToReplaceBank = [&](const QString &q, const QString &) {
@@ -545,8 +709,8 @@ private slots:
             ++asked_;
             return answer_;
         };
-        const auto click = [&](QPushButton *button) {
-            button->click();
+        const auto click = [&](QAction *button) {
+            button->trigger();
             QTRY_VERIFY_WITH_TIMEOUT(readBank->isEnabled(), 8000);
         };
         QVERIFY(!init->isEnabled());
@@ -596,9 +760,9 @@ private slots:
     {
         QTemporaryDir dir;
         auto *list = find<QListWidget>("bankVoices");
-        auto *write = find<QPushButton>("writeBank");
-        auto *revert = find<QPushButton>("revertVoice");
-        auto *store = find<QPushButton>("storeVoice");
+        auto *write = action("writeBank");
+        auto *revert = action("revertVoice");
+        auto *store = action("storeVoice");
         auto *level = control<QSpinBox>("op1.level");
         int askedBank = 0;
         bool couldWrite = false;
@@ -611,10 +775,9 @@ private slots:
             };
         };
         hook();
-        const auto idle = [&] { QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 9000); };
         const auto press = [&](const char *button) {
-            QVERIFY(find<QPushButton>(button)->isEnabled());
-            find<QPushButton>(button)->click();
+            QVERIFY(action(button)->isEnabled());
+            action(button)->trigger();
             idle();
         };
         const auto click = [&](int row) {
@@ -629,6 +792,7 @@ private slots:
         };
         press("readBank");
         QVERIFY(!write->isEnabled() && !revert->isEnabled() && !store->isEnabled());
+        QVERIFY(!find<QPushButton>("writeButton")->isVisible()); // only when there is something to write
 
         // Edits stay in the list, without questions.
         click(6);
@@ -639,16 +803,27 @@ private slots:
         click(7);
         level->setValue(80);
         QCOMPARE(asked_, 0);
-        QVERIFY(find<QDockWidget>("bankPanel")->windowTitle().endsWith("2 changed"));
+        QVERIFY(find<QLabel>("bankTitle")->text().endsWith("2 changed"));
         click(6);
         QCOMPARE(voice(), "Seven");
         QCOMPARE(level->value(), 70);
         read(); // the synth has the changed version too
         QCOMPARE(voice(), "Seven");
         QCOMPARE(list->currentRow(), 6);
-        // So does the other way to select it.
-        find<QComboBox>("number")->setCurrentIndex(7);
-        press("load");
+        QVERIFY(find<QPushButton>("writeButton")->isVisible());
+        // A right click leaves the voice in the window.
+        QCOMPARE(rightClick(list, 7, "revertHere"), "Revert changes");
+        QCOMPARE(list->item(7)->text(), "I08  SECOND");
+        QCOMPARE(list->currentRow(), 6);
+        QCOMPARE(rightClick(list, 7, "revertHere"), QString());
+        QCOMPARE(rightClick(list, 6, "storeHere"), QString()); // is there already
+        QCOMPARE(rightClick(list, 8, "storeHere"), "Replace with \"Seven\"");
+        QCOMPARE(list->item(8)->text(), "I09  Seven *");
+        QCOMPARE(list->currentRow(), 8);
+        press("revertVoice");
+        QCOMPARE(list->item(8)->text(), "I09  SECOND");
+        click(7);
+        level->setValue(80);
         QCOMPARE(level->value(), 80);
 
         // Reverting, or undoing everything, leaves no change.
@@ -662,27 +837,25 @@ private slots:
         QVERIFY(!revert->isEnabled());
 
         // A voice from elsewhere can be put in the list.
-        find<QComboBox>("bank")->setCurrentIndex(1);
-        find<QComboBox>("number")->setCurrentIndex(4);
-        press("load");
+        loadPreset(0, 5);
         QCOMPARE(voice(), "A5");
         QCOMPARE(list->currentRow(), -1);
         window_->askForPlace = [] { return -1; };
-        store->click();
+        store->trigger();
         QVERIFY(!list->item(11)->text().contains("A5"));
         window_->askForPlace = [] { return 11; };
-        store->click();
+        store->trigger();
         QCOMPARE(list->item(11)->text(), "I12  A5 *");
+        QCOMPARE(tab(), "Bank");
         level->setValue(37);
-        find<QComboBox>("bank")->setCurrentIndex(0);
         if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
             QVERIFY(window_->grab().save(shot + "changes.png"));
 
         // Nothing that would lose the changes happens unasked.
         QVERIFY(!window_->close());
-        find<QPushButton>("readBank")->click();
+        action("readBank")->trigger();
         QVERIFY(find<QPushButton>("read")->isEnabled());
-        find<QPushButton>("initBank")->click();
+        action("initBank")->trigger();
         QVERIFY(find<QPushButton>("read")->isEnabled());
         QCOMPARE(askedBank, 3);
         QVERIFY(couldWrite);
@@ -756,37 +929,36 @@ private slots:
     void loadsPresetsIntoBank()
     {
         auto *list = find<QListWidget>("bankVoices");
-        auto *into = find<QPushButton>("loadInto");
+        auto *presets = find<QListWidget>("presets");
         auto *level = control<QSpinBox>("op1.level");
         const auto press = [&](const char *button) {
-            QVERIFY(find<QPushButton>(button)->isEnabled());
-            find<QPushButton>(button)->click();
+            QVERIFY(action(button)->isEnabled());
+            action(button)->trigger();
             QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 9000);
         };
-        const auto source = [&](int bank, int number) {
-            find<QComboBox>("bank")->setCurrentIndex(bank);
-            find<QComboBox>("number")->setCurrentIndex(number - 1);
+        // Into the voice that is open in the bank.
+        const auto into = [&](int bank, int number) {
+            showTab(1);
+            find<QComboBox>("presetBank")->setCurrentIndex(bank);
+            return rightClick(presets, number - 1, "loadInto");
         };
-        // Presets are listed by name, and bank I once it has been read.
-        auto *number = find<QComboBox>("number");
-        source(4, 32);
-        QCOMPARE(number->count(), 32);
-        QCOMPARE(number->currentText(), "32  Efem Toms");
-        source(0, 7);
-        QCOMPARE(number->currentText(), "07");
+        window_->askForPlace = [] { return 1; };
+        read();
+        action("storeVoice")->trigger(); // no bank yet
+        QVERIFY(message().startsWith("Read the bank first"));
+        QCOMPARE(tab(), "Bank");
         press("readBank");
-        QCOMPARE(number->currentText(), "07  I7");
-        QVERIFY(!into->isEnabled()); // nothing selected
+        QCOMPARE(into(1, 9), QString()); // nothing selected
+        QCOMPARE(voice(), "LatelyTest");
+        showTab(0);
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(6)).center());
-        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
-        QCOMPARE(into->text().remove('&'), "Load into I07");
+        idle();
         rename("Mine");
-        QCOMPARE(number->currentText(), "07  Mine");
+        QCOMPARE(list->item(6)->text(), "I07  Mine *");
         undo()->trigger();
 
         level->setValue(50);
-        source(2, 9);
-        press("loadInto");
+        QCOMPARE(into(1, 9), "Load into I07");
         QCOMPARE(voice(), "B9");
         QCOMPARE(list->item(6)->text(), "I07  B9 *");
         QCOMPARE(list->currentRow(), 6);
@@ -802,35 +974,24 @@ private slots:
         QCOMPARE(level->value(), 50);
 
         // Edited further and stored.
-        press("loadInto");
+        into(1, 9);
         level->setValue(51);
         press("writeBank");
         QVERIFY(message().startsWith("The changed voices are now stored"));
-        source(0, 3);
         press("readBank");
         QCOMPARE(list->item(6)->text(), "I07  B9");
         QCOMPARE(level->value(), 51);
 
-        // From the same bank: the version in the list, without the synth.
-        into->click();
-        QVERIFY(find<QPushButton>("read")->isEnabled());
-        QCOMPARE(list->item(6)->text(), "I07  I3 *");
-        QCOMPARE(list->item(2)->text(), "I03  I3");
-        read();
-        QCOMPARE(voice(), "I3");
-        QCOMPARE(list->currentRow(), 6);
-
         // A failure leaves the voice alone, and the next load is an ordinary one.
         choose("Silent");
-        source(1, 1);
-        press("loadInto");
+        into(0, 1);
         QVERIFY(message().contains("No answer"));
-        QCOMPARE(list->item(6)->text(), "I07  I3 *");
+        QCOMPARE(list->item(6)->text(), "I07  B9");
         choose("Synth");
-        press("load");
+        loadPreset(0, 1);
         QCOMPARE(voice(), "A1");
-        QCOMPARE(list->item(6)->text(), "I07  I3 *");
-        QVERIFY(!into->isEnabled());
+        QCOMPARE(list->item(6)->text(), "I07  B9");
+        QCOMPARE(into(0, 1), QString());
         QCOMPARE(asked_, 0);
     }
 
@@ -854,7 +1015,7 @@ private slots:
 
         auto *list = find<QTreeWidget>("libraryVoices");
         auto *search = find<QLineEdit>("librarySearch");
-        auto *panel = find<QDockWidget>("libraryPanel");
+        auto *tabs = find<QTabWidget>("voicesTabs");
         const auto click = [&](int row) {
             auto *item = list->topLevelItem(row);
             list->scrollToItem(item);
@@ -862,10 +1023,10 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
         };
         window_->importVoices({dir.path()}); // does nothing yet
-        QVERIFY(!panel->toggleViewAction()->isEnabled());
+        QVERIFY(!tabs->isTabEnabled(2));
         window_->openLibrary(dir.filePath("library.sqlite"));
-        panel->toggleViewAction()->trigger();
-        QVERIFY(panel->isVisible());
+        showTab(2);
+        QVERIFY(list->isVisible());
         QVERIFY(find<QLabel>("libraryCount")->text().contains("empty"));
         window_->importVoices({dir.path()});
         QVERIFY(message().startsWith("Imported 32 new voices from 1 files."));
@@ -895,17 +1056,19 @@ private slots:
         QCOMPARE(control<QSpinBox>("op1.level")->value(), 90);
 
         // Into the bank, without changing the library.
-        find<QPushButton>("readBank")->click();
+        action("readBank")->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
         window_->askForPlace = [] { return 3; };
-        find<QPushButton>("storeVoice")->click();
+        action("storeVoice")->trigger();
         QCOMPARE(find<QListWidget>("bankVoices")->item(3)->text(), "I04  Lib 12 *");
         if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
         {
             search->clear();
+            showTab(2);
             QTest::qWait(50);
             QVERIFY(window_->grab().save(shot + "library.png"));
         }
+        showTab(2);
         click(0);
         QCOMPARE(asked_, 1);
         QCOMPARE(control<QSpinBox>("op1.level")->value(), search->text().isEmpty() ? 0 : 11);
@@ -913,7 +1076,7 @@ private slots:
         // Not connected.
         init();
         window_->openLibrary(dir.filePath("library.sqlite"));
-        find<QDockWidget>("libraryPanel")->show();
+        showTab(2);
         list = find<QTreeWidget>("libraryVoices");
         QCOMPARE(list->topLevelItemCount(), 32);
         click(0);
@@ -921,7 +1084,7 @@ private slots:
         QVERIFY(message().contains("Use Send voice"));
         window_->openLibrary(dir.path()); // a folder is no database
         QVERIFY(message().startsWith("Cannot open"));
-        QVERIFY(!find<QDockWidget>("libraryPanel")->isVisible());
+        QVERIFY(!list->isVisible());
         window_.reset(); // lets go of the file before the folder is deleted
     }
 
@@ -929,11 +1092,10 @@ private slots:
     {
         QTemporaryDir dir;
         auto *list = find<QTreeWidget>("libraryVoices");
-        auto *add = find<QPushButton>("addToLibrary");
-        auto *favourite = find<QPushButton>("favourite");
-        auto *remove = find<QPushButton>("deleteVoices");
+        auto *add = action("addToLibrary");
+        auto *favourite = action("favourite");
+        auto *remove = action("deleteVoices");
         auto *only = find<QCheckBox>("onlyFavourites");
-        auto *addAction = window_->findChild<QAction *>("addToLibraryAction");
         QStringList questions;
         bool reply = false;
         window_->askToDelete = [&](const QString &question) {
@@ -951,40 +1113,40 @@ private slots:
             QTest::mouseClick(list->viewport(), Qt::LeftButton, modifiers, list->visualRect(index).center());
             QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
         };
-        find<QDockWidget>("libraryPanel")->show();
         startPlaying();
-        QVERIFY(!addAction->isEnabled()); // no library yet
+        QVERIFY(!add->isEnabled()); // no library yet
         window_->openLibrary(dir.filePath("library.sqlite"));
-        QVERIFY(add->isEnabled() && addAction->isEnabled());
+        showTab(2);
+        QVERIFY(add->isEnabled());
         QVERIFY(!favourite->isEnabled() && !remove->isEnabled());
 
         // The simulated voice has impossible release rates at first.
-        add->click();
+        add->trigger();
         QVERIFY(message().contains("invalid values"));
         QCOMPARE(list->topLevelItemCount(), 0);
         for (const auto *id : {"op1.release", "op2.release", "op3.release", "op4.release"})
             control<QSpinBox>(id)->setValue(15);
         rename("Alpha");
         QVERIFY(window_->isWindowModified());
-        add->click();
+        add->trigger();
         QCOMPARE(message(), "Added Alpha to the library.");
         QVERIFY(!window_->isWindowModified()); // the library has the changes
         QCOMPARE(list->topLevelItem(0)->text(1), "(added)");
         QCOMPARE(list->selectedItems().size(), 1);
-        add->click();
+        add->trigger();
         QCOMPARE(message(), "Alpha is in the library already.");
         rename("Beta");
-        add->click();
+        add->trigger();
         QVERIFY(message().contains("as \"Alpha\""));
         QVERIFY(window_->isWindowModified()); // that name is nowhere else
         control<QSpinBox>("op1.level")->setValue(11);
-        addAction->trigger();
+        add->trigger();
         control<QSpinBox>("op1.level")->setValue(12);
         auto *name = find<QLineEdit>("voiceName");
         name->setFocus();
         name->selectAll();
         QTest::keyClicks(name, "Gamma");
-        addAction->trigger(); // while the name is being edited
+        add->trigger(); // while the name is being edited
         QCOMPARE(names(), (QStringList{"Alpha", "Beta", "Gamma"}));
 
         // Favourites: by the star, which does not load the voice, and by the button.
@@ -994,13 +1156,13 @@ private slots:
         click(2, 0, Qt::ControlModifier);
         QCOMPARE(voice(), "Gamma");
         QCOMPARE(list->selectedItems().size(), 2);
-        favourite->click();
+        favourite->trigger();
         if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
             QVERIFY(window_->grab().save(shot + "organise.png"));
         only->setChecked(true);
         QCOMPARE(names(), (QStringList{"Alpha", "Gamma"}));
         QCOMPARE(list->selectedItems().size(), 2);
-        favourite->click(); // all are: none is
+        favourite->trigger(); // all are: none is
         QCOMPARE(names(), (QStringList{"Alpha", "Gamma"}));
         only->setChecked(false);
         only->setChecked(true);
@@ -1011,7 +1173,7 @@ private slots:
         // Deleting, only after a yes.
         click(0, 0);
         QCOMPARE(voice(), "Alpha");
-        remove->click();
+        remove->trigger();
         QCOMPARE(names().size(), 3);
         QVERIFY(questions.back().startsWith("Delete \"Alpha\" from the library?"));
         reply = true;
@@ -1057,10 +1219,10 @@ private slots:
         };
         window_->askForBankFile = [&](const QString &) { return saveAs; };
         auto *list = find<QListWidget>("bankVoices");
-        auto *write = find<QPushButton>("writeBank");
+        auto *write = action("writeBank");
         const auto press = [&](const char *button) {
-            QVERIFY(find<QPushButton>(button)->isEnabled());
-            find<QPushButton>(button)->click();
+            QVERIFY(action(button)->isEnabled());
+            action(button)->trigger();
             QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 9000);
         };
         const auto onSynth = [&] { // the name of its voice 7
@@ -1173,7 +1335,7 @@ private slots:
         key(Up, 0x2C, Qt::Key_Z, {}, Qt::ControlModifier);
 
         auto *level = control<QSpinBox>("op1.level");
-        find<QTabWidget>("pages")->setCurrentIndex(1);
+        find<QTabWidget>("pages")->setCurrentIndex(0);
         level->setFocus();
         level->selectAll();
         QVERIFY(level->hasFocus());
@@ -1215,13 +1377,13 @@ private slots:
         const std::vector<Bytes> onOff{{0x92, 60, 100}, {0x82, 60, 64}};
         startPlaying();
         key(QEvent::KeyPress, 0x2C);
-        find<QCheckBox>("keyboardOn")->setChecked(false); // turned off
+        action("keyboardOn")->setChecked(false); // turned off
         QVERIFY(plays(onOff));
         QVERIFY(!find<NoteKeyboard>("keyboard")->isVisible());
         key(QEvent::KeyPress, 0x2C);
         QVERIFY(plays({}));
 
-        find<QCheckBox>("keyboardOn")->setChecked(true);
+        action("keyboardOn")->setChecked(true);
         key(QEvent::KeyPress, 0x2C);
         read(); // reading again
         QVERIFY(plays(onOff));
@@ -1241,14 +1403,14 @@ private slots:
         QTemporaryDir dir;
         QSettings settings(dir.filePath("s.ini"), QSettings::IniFormat);
         find<QSpinBox>("octave")->setValue(5);
-        find<QCheckBox>("keyboardOn")->setChecked(false);
+        action("keyboardOn")->setChecked(false);
         choose("Silent");
         window_->saveSettings(settings);
         init();
         window_->loadSettings(settings);
         QCOMPARE(find<QSpinBox>("octave")->value(), 5);
         QCOMPARE(find<NoteKeyboard>("keyboard")->octave(), 5);
-        QVERIFY(!find<QCheckBox>("keyboardOn")->isChecked());
+        QVERIFY(!action("keyboardOn")->isChecked());
         QCOMPARE(find<QComboBox>("midiIn")->currentText(), "Silent");
         QCOMPARE(find<QSpinBox>("channel")->value(), 3);
     }

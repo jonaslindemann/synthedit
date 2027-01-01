@@ -22,7 +22,7 @@ public:
         return undo_;
     }
 
-    // Edits with the same non-zero gesture (one slider drag) undo as one step.
+    // Edits with the same non-zero gesture (one drag with the mouse) undo as one step.
     void setValue(int index, int raw, int gesture);
 
     void setName(const std::string &name);

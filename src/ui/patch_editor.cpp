@@ -1,11 +1,13 @@
 #include "patch_editor.hpp"
 
+#include <map>
+
 #include "core/midi_session.hpp"
 
 class PatchEditor::SetValue final : public QUndoCommand {
 public:
     SetValue(PatchEditor &editor, int index, int before, int after, int gesture)
-        : editor_(editor), index_(index), before_(before), after_(after), gesture_(gesture)
+        : editor_(editor), changes_{{index, {before, after}}}, gesture_(gesture)
     {
         const auto &p = editor.patch_->device().parameters.at(static_cast<std::size_t>(index));
         setText(QString::fromStdString(p.group + " " + p.name));
@@ -17,24 +19,34 @@ public:
     bool mergeWith(const QUndoCommand *other) override
     {
         const auto *next = static_cast<const SetValue *>(other);
-        if (gesture_ == 0 || next->gesture_ != gesture_ || next->index_ != index_)
+        if (gesture_ == 0 || next->gesture_ != gesture_)
             return false;
-        after_ = next->after_;
-        setObsolete(after_ == before_);
+        bool changed = false;
+        for (const auto &[index, change] : next->changes_)
+            changes_.try_emplace(index, change).first->second.after = change.after;
+        for (const auto &[index, change] : changes_)
+            changed = changed || change.after != change.before;
+        setObsolete(!changed);
         return true;
     }
     void undo() override
     {
-        editor_.apply(index_, before_);
+        for (const auto &[index, change] : changes_)
+            editor_.apply(index, change.before);
     }
     void redo() override
     {
-        editor_.apply(index_, after_);
+        for (const auto &[index, change] : changes_)
+            editor_.apply(index, change.after);
     }
 
 private:
     PatchEditor &editor_;
-    int index_, before_, after_, gesture_;
+    struct Change {
+        int before, after;
+    };
+    std::map<int, Change> changes_; // by index; a drag can change several parameters
+    int gesture_;
 };
 
 class PatchEditor::SetName final : public QUndoCommand {

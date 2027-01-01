@@ -90,17 +90,17 @@
     { "id": "lfo.pitchSens",   "name": "Pitch Mod Sens",      "group": "LFO",         "block": "vced", "offset": 60, "max": 7 },
     { "id": "lfo.ampSens",     "name": "Amp Mod Sens",        "group": "LFO",         "block": "vced", "offset": 61, "max": 3 },
 
-    { "id": "bendRange",       "name": "Pitch Bend Range",    "group": "Controllers", "block": "vced", "offset": 64, "max": 12 },
-    { "id": "portaMode",       "name": "Portamento Mode",     "group": "Controllers", "block": "vced", "offset": 65, "labels": ["Full Time", "Fingered"] },
-    { "id": "portaTime",       "name": "Portamento Time",     "group": "Controllers", "block": "vced", "offset": 66, "max": 99 },
-    { "id": "foot.volume",     "name": "Foot Volume",         "group": "Controllers", "block": "vced", "offset": 67, "max": 99 },
-    { "id": "foot.pitch",      "name": "Foot Pitch",          "group": "Controllers", "block": "aced", "offset": 21, "max": 99 },
-    { "id": "foot.amp",        "name": "Foot Amplitude",      "group": "Controllers", "block": "aced", "offset": 22, "max": 99 },
-    { "id": "wheel.pitch",     "name": "Mod Wheel Pitch",     "group": "Controllers", "block": "vced", "offset": 71, "max": 99 },
-    { "id": "wheel.amp",       "name": "Mod Wheel Amplitude", "group": "Controllers", "block": "vced", "offset": 72, "max": 99 },
-    { "id": "breath.pitch",    "name": "Breath Pitch",        "group": "Controllers", "block": "vced", "offset": 73, "max": 99 },
-    { "id": "breath.amp",      "name": "Breath Amplitude",    "group": "Controllers", "block": "vced", "offset": 74, "max": 99 },
-    { "id": "breath.pitchBias","name": "Breath Pitch Bias",   "group": "Controllers", "block": "vced", "offset": 75, "max": 99, "displayOffset": -50 },
-    { "id": "breath.egBias",   "name": "Breath EG Bias",      "group": "Controllers", "block": "vced", "offset": 76, "max": 99 }
+    { "id": "bendRange",       "name": "Pitch Bend Range",    "group": "Pitch", "page": "Controllers", "block": "vced", "offset": 64, "max": 12 },
+    { "id": "portaMode",       "name": "Portamento Mode",     "group": "Pitch", "page": "Controllers", "block": "vced", "offset": 65, "labels": ["Full Time", "Fingered"] },
+    { "id": "portaTime",       "name": "Portamento Time",     "group": "Pitch", "page": "Controllers", "block": "vced", "offset": 66, "max": 99 },
+    { "id": "foot.volume",     "name": "Foot Volume",         "group": "Foot controller", "page": "Controllers", "block": "vced", "offset": 67, "max": 99 },
+    { "id": "foot.pitch",      "name": "Foot Pitch",          "group": "Foot controller", "page": "Controllers", "block": "aced", "offset": 21, "max": 99 },
+    { "id": "foot.amp",        "name": "Foot Amplitude",      "group": "Foot controller", "page": "Controllers", "block": "aced", "offset": 22, "max": 99 },
+    { "id": "wheel.pitch",     "name": "Mod Wheel Pitch",     "group": "Mod wheel", "page": "Controllers", "block": "vced", "offset": 71, "max": 99 },
+    { "id": "wheel.amp",       "name": "Mod Wheel Amplitude", "group": "Mod wheel", "page": "Controllers", "block": "vced", "offset": 72, "max": 99 },
+    { "id": "breath.pitch",    "name": "Breath Pitch",        "group": "Breath controller", "page": "Controllers", "block": "vced", "offset": 73, "max": 99 },
+    { "id": "breath.amp",      "name": "Breath Amplitude",    "group": "Breath controller", "page": "Controllers", "block": "vced", "offset": 74, "max": 99 },
+    { "id": "breath.pitchBias","name": "Breath Pitch Bias",   "group": "Breath controller", "page": "Controllers", "block": "vced", "offset": 75, "max": 99, "displayOffset": -50 },
+    { "id": "breath.egBias",   "name": "Breath EG Bias",      "group": "Breath controller", "page": "Controllers", "block": "vced", "offset": 76, "max": 99 }
   ]
 }

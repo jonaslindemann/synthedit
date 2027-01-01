@@ -3,6 +3,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDockWidget>
 #include <QLabel>
 #include <QLineEdit>
@@ -11,9 +12,13 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
+#include <QStackedWidget>
+#include <QTabWidget>
 #include <QThread>
+#include <QToolButton>
 #include <QTreeWidget>
 
+#include "fm_page.hpp"
 #include "midi_worker.hpp"
 #include "note_keyboard.hpp"
 #include "parameter_widget.hpp"
@@ -74,16 +79,20 @@ private:
     std::vector<ParameterWidget *> widgets_; // same order as device_->parameters
     QComboBox *in_, *out_;
     QSpinBox *channel_;
-    QPushButton *read_, *send_;
+    QDialog *midiDialog_;
+    QPushButton *midiButton_ = nullptr; // shows the connection and opens the dialog
+    QPushButton *read_, *send_, *saveButton_;
     QLineEdit *name_;
     QLabel *message_;
-    QWidget *selectBar_;
-    QComboBox *bank_;
-    QComboBox *number_; // the stored voices of that bank
-    QPushButton *readBank_;
-    QPushButton *loadInto_;
-    bool loadingInto_ = false; // the voice being loaded goes into the selected place in the bank
-    QDockWidget *bankPanel_;
+    // The side panel: voices from the synth's bank or a bank file, presets and the library.
+    QDockWidget *voicesPanel_;
+    QTabWidget *voicesTabs_;
+    QWidget *bankTab_, *presetTab_, *libraryTab_;
+    QComboBox *presetBank_; // data: index in device_->banks
+    QListWidget *presetList_;
+    bool loadingInto_ = false;  // the preset being loaded goes into the selected place in the bank
+    QStackedWidget *bankPages_; // without and with a bank
+    QLabel *bankTitle_;
     QListWidget *bankList_;
     // Edits to a voice from the bank go into bankVoices_ at once. They reach the synth's
     // memory, or a file, only when the whole bank is written.
@@ -105,16 +114,16 @@ private:
     std::optional<std::size_t> replacing_;
     std::size_t writeIndex_ = 0; // these two: where a bank is being written
     Connection writeConnection_;
-    QPushButton *initBank_, *writeBank_, *storeVoice_, *revertVoice_;
+    QAction *readBank_, *initBank_, *writeBank_, *saveBank_, *storeVoice_, *revertVoice_;
+    QPushButton *writeButton_;
     int lastPlace_ = 0; // where a voice was last taken from or stored in the bank
     std::unique_ptr<VoiceLibrary> library_;
-    QDockWidget *libraryPanel_;
     QLineEdit *librarySearch_;
     QTreeWidget *libraryList_;
     QLabel *libraryCount_;
     QCheckBox *onlyFavourites_;
     QAction *addToLibrary_;
-    QPushButton *addVoice_, *favourite_, *deleteVoices_;
+    QAction *favourite_, *deleteVoices_, *importFiles_, *importFolder_;
     QMenu *viewMenu_;
     QAction *open_, *save_, *saveAs_;
     QString file_;      // empty: the voice has no file yet
@@ -122,16 +131,24 @@ private:
     bool busy_ = false; // waiting for the synth
     bool live_ = false; // the synth holds the same voice as the window
     QWidget *pages_;
-    QCheckBox *keyboardOn_;
+    FmPage *fmPage_ = nullptr; // only for 4-operator synths
+    QAction *keyboardOn_;
     QSpinBox *octave_;
     NoteKeyboard *keyboard_;
     QThread thread_;
     MidiWorker *worker_;
 
-    QWidget *buildConnectionBar();
-    QWidget *buildSelectBar();
-    void buildBankPanel();
-    void buildLibraryPanel();
+    void buildMidiDialog();
+    QWidget *buildTopBar();
+    void buildVoicesPanel();
+    QWidget *buildBankTab();
+    QWidget *buildPresetTab();
+    QWidget *buildLibraryTab();
+    QToolButton *moreButton(const QList<QAction *> &actions);
+    void showTab(QWidget *tab);
+    void showBankMenu(const QPoint &position);
+    void showPresetMenu(const QPoint &position);
+    void updateMidiButton();
     void showLibrary();
     void loadLibraryVoice(qint64 id);
     void toggleFavourites(const QList<QTreeWidgetItem *> &items);
@@ -145,10 +162,13 @@ private:
     bool checkPorts();
     void readVoice();
     void sendVoice(const QString &doneMessage = {});
-    void selectVoice();
-    void loadIntoSelected();
-    void requestStoredVoice();
+    void loadPreset();
+    void loadPresetInto();
+    void requestPreset();
+    std::size_t presetBank() const;
+    std::optional<std::size_t> readableBank() const;
     void showPatch();
+    void showValue(std::size_t index, int raw);
     QString place(const QString &bank, int row) const;
     void readBank();
     void showBank(std::vector<synth::Patch> voices, const QByteArray &dump, const QString &name, const QString &prefix);
@@ -157,10 +177,10 @@ private:
     bool setHome(int row);
     void updateBankVoice(int row);
     void updateBankPanel();
-    void updateVoiceNames();
     void keepEditInBank();
     void storeVoice();
-    void revertVoice();
+    void storeVoiceAt(int row);
+    void revertVoice(int row);
     bool bankAtRisk() const;
     bool mayDiscardBank(std::function<void()> afterWrite);
     std::optional<std::size_t> placeForBankFile() const;
