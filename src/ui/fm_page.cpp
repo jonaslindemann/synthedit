@@ -17,6 +17,8 @@ std::string operatorId(int op)
     return "op" + std::to_string(op) + ".";
 }
 
+using Style = ParameterWidget::Style;
+
 constexpr int kGap = 6; // between the boxes, in both directions
 
 // Label and control in a grid with two such pairs side by side.
@@ -24,6 +26,13 @@ void place(QGridLayout *grid, int row, int column, const QString &name, QWidget 
 {
     grid->addWidget(new QLabel(name), row, column * 2);
     grid->addWidget(control, row, column * 2 + 1, 1, span);
+}
+
+// A name above its knob.
+void placeKnob(QGridLayout *grid, int row, int column, const QString &name, QWidget *control)
+{
+    grid->addWidget(new QLabel(name), row, column, Qt::AlignHCenter);
+    grid->addWidget(control, row + 1, column);
 }
 
 QGridLayout *pairs(QWidget *parent)
@@ -92,16 +101,16 @@ int FmPage::value(const std::string &id) const
 
 QWidget *FmPage::buildVoice()
 {
-    auto *column = new QWidget;
-    column->setFixedWidth(309);
-    auto *layout = new QVBoxLayout(column);
+    auto *side = new QWidget;
+    side->setFixedWidth(309);
+    auto *layout = new QVBoxLayout(side);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(kGap);
 
     auto *algorithm = new QGroupBox(tr("Algorithm"));
     auto *grid = pairs(algorithm);
     place(grid, 0, 0, tr("Number"), control("algorithm"));
-    place(grid, 0, 1, tr("OP4 feedback"), control("feedback"));
+    place(grid, 0, 1, tr("Feedback"), control("feedback", Style::KnobAndNumber));
     algorithm_ = new AlgorithmView;
     algorithm_->setObjectName("algorithmView");
     grid->addWidget(algorithm_, 1, 0, 1, 4);
@@ -119,14 +128,21 @@ QWidget *FmPage::buildVoice()
     grid = pairs(lfo);
     place(grid, 0, 0, tr("Wave"), control("lfo.wave"));
     place(grid, 0, 1, tr("Key sync"), control("lfo.sync"));
-    place(grid, 1, 0, tr("Speed"), control("lfo.speed"));
-    place(grid, 1, 1, tr("Delay"), control("lfo.delay"));
-    place(grid, 2, 0, tr("Pitch depth"), control("lfo.pitchDepth"));
-    place(grid, 2, 1, tr("Pitch sens."), control("lfo.pitchSens"));
-    place(grid, 3, 0, tr("Amp depth"), control("lfo.ampDepth"));
-    place(grid, 3, 1, tr("Amp sens."), control("lfo.ampSens"));
+    auto *knobs = new QGridLayout;
+    knobs->setVerticalSpacing(2);
+    int column = 0;
+    for (const auto &[id, name] :
+         {std::pair{"lfo.speed", tr("Speed")}, std::pair{"lfo.delay", tr("Delay")},
+          std::pair{"lfo.pitchDepth", tr("Pitch depth")}, std::pair{"lfo.ampDepth", tr("Amp depth")}})
+    {
+        placeKnob(knobs, 0, column, name, control(id, Style::KnobAboveNumber));
+        knobs->setColumnStretch(column++, 1);
+    }
+    grid->addLayout(knobs, 1, 0, 1, 4);
+    place(grid, 2, 0, tr("Pitch sens."), control("lfo.pitchSens"));
+    place(grid, 2, 1, tr("Amp sens."), control("lfo.ampSens"));
     layout->addWidget(lfo);
-    return column;
+    return side;
 }
 
 QWidget *FmPage::buildOperator(int op)
@@ -155,8 +171,7 @@ QWidget *FmPage::buildOperator(int op)
     for (std::size_t i = 0; i < stages.size(); ++i)
     {
         const int column = static_cast<int>(i);
-        grid->addWidget(new QLabel(stages[i].second), 1, column);
-        grid->addWidget(control(stages[i].first), 2, column);
+        placeKnob(grid, 1, column, stages[i].second, control(stages[i].first, Style::KnobAboveNumber));
         grid->setColumnStretch(column, 1);
         indices[i] = static_cast<int>(indices_.at(stages[i].first));
     }
@@ -192,15 +207,15 @@ QWidget *FmPage::buildOperator(int op)
     }
     place(grid, 0, 0, tr("Wave"), waveform);
     place(grid, 0, 1, tr("Mode"), control(id + "fixed"));
-    place(grid, 1, 0, tr("Coarse"), control(id + "ratio"));
-    place(grid, 1, 1, tr("Fine"), control(id + "fine"));
+    place(grid, 1, 0, tr("Coarse"), control(id + "ratio", Style::KnobAndNumber));
+    place(grid, 1, 1, tr("Fine"), control(id + "fine", Style::KnobAndNumber));
     place(grid, 2, 0, tr("Detune"), control(id + "detune"));
     place(grid, 2, 1, tr("Range"), control(id + "fixedRange"));
     column->addWidget(views.frequency);
 
     auto *level = new QGroupBox(tr("Level"));
     grid = pairs(level);
-    place(grid, 0, 0, tr("Output"), control(id + "level", ParameterWidget::Style::SliderAndNumber), 3);
+    place(grid, 0, 0, tr("Output"), control(id + "level", Style::SliderAndNumber), 3);
     place(grid, 1, 0, tr("Scaling"), control(id + "levelScaling"));
     place(grid, 1, 1, tr("Velocity"), control(id + "velocity"));
     place(grid, 2, 0, tr("Amp mod"), control(id + "ampMod"));

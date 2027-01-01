@@ -14,6 +14,7 @@
 #include <mutex>
 
 #include "fake_tx81z.hpp"
+#include "ui/knob.hpp"
 #include "ui/main_window.hpp"
 
 using namespace synth;
@@ -415,6 +416,75 @@ private slots:
             QCOMPARE_LE(page->width(), page->parentWidget()->width());
             QCOMPARE_LE(page->height(), page->parentWidget()->height());
         }
+    }
+
+    void turnsKnobs()
+    {
+        read();
+        window_->activateWindow();
+        auto *knob = control<Knob>("op1.attack");
+        auto *number = control<QSpinBox>("op1.attack");
+        number->setValue(10);
+        QCOMPARE(knob->value(), 10);
+        const auto middle = knob->rect().center();
+        const auto drag = [&](QPoint by, Qt::KeyboardModifiers modifiers = {}) {
+            QTest::mousePress(knob, Qt::LeftButton, {}, middle);
+            for (int i = 1; i <= 10; ++i)
+            {
+                const QPointF at = middle + by * i / 10;
+                QMouseEvent move(QEvent::MouseMove, at, knob->mapToGlobal(at), Qt::NoButton, Qt::LeftButton, modifiers);
+                QCoreApplication::sendEvent(knob, &move);
+            }
+            QTest::mouseRelease(knob, Qt::LeftButton, {}, middle + by);
+        };
+        drag({});
+        QCOMPARE(knob->value(), 10); // a click changes nothing
+        drag({0, -50});
+        QCOMPARE(number->value(), 20); // a third of the range
+        drag({-50, 0}, Qt::ShiftModifier);
+        QCOMPARE(number->value(), 18);
+        drag({0, -2000});
+        QCOMPARE(number->value(), 31);
+        drag({0, 2000});
+        QCOMPARE(number->value(), 0);
+        for (const int before : {31, 18, 20, 10}) // each drag is one step
+        {
+            undo()->trigger();
+            QCOMPARE(number->value(), before);
+            QCOMPARE(knob->value(), before);
+        }
+
+        // The wheel, only with the focus; one turn is one step.
+        const auto wheel = [&](int delta) {
+            const QPointF at = middle;
+            QWheelEvent event(at, knob->mapToGlobal(at), {}, {0, delta}, Qt::NoButton, {}, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(knob, &event);
+        };
+        number->setFocus();
+        wheel(120);
+        QCOMPARE(number->value(), 10);
+        knob->setFocus();
+        for (int i = 0; i < 3; ++i)
+            wheel(120);
+        wheel(60); // half a step
+        QCOMPARE(number->value(), 13);
+        wheel(60);
+        QCOMPARE(number->value(), 14);
+        QTRY_VERIFY(!knob->isSliderDown());
+        wheel(-120);
+        QCOMPARE(number->value(), 13);
+        undo()->trigger();
+        QCOMPARE(number->value(), 14);
+        undo()->trigger();
+        QCOMPARE(number->value(), 10);
+
+        QTest::keyClick(knob, Qt::Key_Up);
+        QCOMPARE(number->value(), 11);
+        control<Knob>("feedback")->setValue(5);
+        read(); // the synth got them
+        QCOMPARE(number->value(), 11);
+        QCOMPARE(control<QSpinBox>("feedback")->value(), 5);
+        QVERIFY(!control<Knob>("op1.level")); // a fader
     }
 
     void dragIsOneUndoStep()

@@ -7,13 +7,15 @@
 
 #include "core/synthcore.hpp"
 
-// A list for named values, otherwise a number box, if wanted with a slider.
+// A list for named values, otherwise a number box, if wanted with a slider or a knob.
 class ParameterWidget : public QWidget {
     Q_OBJECT
 public:
     enum class Style {
         SliderAndNumber,
-        Number
+        Number,
+        KnobAboveNumber,
+        KnobAndNumber // side by side
     };
     explicit ParameterWidget(const synth::ParameterDef &def, Style style = Style::SliderAndNumber,
                              QWidget *parent = nullptr);
@@ -35,6 +37,6 @@ private:
     int min_, displayOffset_;
     int gesture_ = 0;
     QComboBox *combo_ = nullptr;
-    QSlider *slider_ = nullptr;
+    QAbstractSlider *slider_ = nullptr; // or a knob
     QSpinBox *spin_ = nullptr;
 };

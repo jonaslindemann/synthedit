@@ -112,6 +112,9 @@ depend only on `core`.
   in a dialog. Every command is in the menus; a tab shows at most one button, and only when it
   can do something. Actions on one voice of a list are in its right-click menu. Add new
   commands to the menus, not as buttons.
+- Knobs (`knob.hpp`) are for what one sweeps by ear (envelope, coarse, fine, feedback, LFO) and
+  always have a number box. Output level is a slider, like the fader it will have on the
+  controller. One drag or turn of the wheel is one undo step (sliderPressed to sliderReleased).
 - Compare shows the original and sends it to the synth's edit buffer; PatchEditor keeps the
   edited voice. Everything but playing is disabled meanwhile (`locked` in setState). The
   original is the stored version for a voice of the bank, otherwise the voice as loaded.
@@ -191,6 +194,14 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 - Use these as protocol references; check licences before copying any code.
 
 ## Next step
+
+MIDI controller support for the user's Novation Launch Control XL 3 (24 knobs, said to be
+endless; 8 faders, 16 buttons; its messages are not checked yet). Proposed layout: two columns
+per operator with attack, decay 1 / D1 level, decay 2 / release, coarse; left fader level; right
+faders feedback, LFO speed, pitch depth, amp depth; upper buttons waveform back/next; lower
+buttons select the operator, compare, undo, redo, read. Turning a knob shows its operator.
+Faders wait until they pass the current value. MIDI learn and lights later. First test on the
+real TX81Z how smooth fast sweeps sound (50 ms gap).
 
 Not decided: TX81Z performances or the JV-1080/2080 driver. The TX81Z is connected through the
 WIDI Uhost. `.syx` files are ignored by git; the factory banks are in `assets/banks/`

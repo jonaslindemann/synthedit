@@ -4,6 +4,8 @@
 #include <QHBoxLayout>
 #include <QSignalBlocker>
 
+#include "knob.hpp"
+
 int ParameterWidget::newGesture()
 {
     static int gestures = 0;
@@ -14,7 +16,8 @@ ParameterWidget::ParameterWidget(const synth::ParameterDef &def, Style style, QW
     : QWidget(parent), min_(def.min), displayOffset_(def.displayOffset)
 {
     setObjectName(QString::fromStdString(def.id));
-    auto *layout = new QHBoxLayout(this);
+    const bool above = style == Style::KnobAboveNumber, knob = above || style == Style::KnobAndNumber;
+    auto *layout = new QBoxLayout(above ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight, this);
     layout->setContentsMargins(0, 0, 0, 0);
     const auto name = QString::fromStdString(def.group + " " + def.name);
 
@@ -28,19 +31,31 @@ ParameterWidget::ParameterWidget(const synth::ParameterDef &def, Style style, QW
     }
     else
     {
-        if (style == Style::SliderAndNumber)
+        if (style != Style::Number)
         {
-            slider_ = new QSlider(Qt::Horizontal);
-            slider_->setRange(def.min, def.max);
-            slider_->setMinimumWidth(70);
-            connect(slider_, &QSlider::sliderPressed, this, [this] { gesture_ = newGesture(); });
-            connect(slider_, &QSlider::sliderReleased, this, [this] { gesture_ = 0; });
-            connect(slider_, &QSlider::valueChanged, this, [this](int raw) { emit edited(raw, gesture_); });
-            layout->addWidget(slider_, 1);
+            if (knob)
+                slider_ = new Knob(def.min, def.max, -displayOffset_); // what is shown as 0
+            else
+            {
+                slider_ = new QSlider(Qt::Horizontal);
+                slider_->setRange(def.min, def.max);
+                slider_->setMinimumWidth(70);
+            }
+            connect(slider_, &QAbstractSlider::sliderPressed, this, [this] { gesture_ = newGesture(); });
+            connect(slider_, &QAbstractSlider::sliderReleased, this, [this] { gesture_ = 0; });
+            connect(slider_, &QAbstractSlider::valueChanged, this, [this](int raw) { emit edited(raw, gesture_); });
+            layout->addWidget(slider_, knob ? 0 : 1, knob ? Qt::AlignCenter : Qt::Alignment());
         }
         spin_ = new QSpinBox;
         spin_->setRange(def.min + displayOffset_, def.max + displayOffset_);
-        if (style == Style::Number)
+        if (knob)
+        {
+            layout->setSpacing(above ? 2 : 6);
+            spin_->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            spin_->setAlignment(Qt::AlignCenter);
+            spin_->setFixedWidth(40);
+        }
+        else if (style == Style::Number)
             spin_->setMinimumWidth(62); // less than Qt asks for, enough for three characters
         else
         {
@@ -51,7 +66,9 @@ ParameterWidget::ParameterWidget(const synth::ParameterDef &def, Style style, QW
         }
         spin_->setKeyboardTracking(false); // typing 80 must not send 8 first
         connect(spin_, &QSpinBox::valueChanged, this, [this](int shown) { emit edited(shown - displayOffset_, 0); });
-        layout->addWidget(spin_);
+        layout->addWidget(spin_, 0, above ? Qt::AlignHCenter : Qt::Alignment());
+        if (style == Style::KnobAndNumber)
+            layout->addStretch(1);
     }
     for (QWidget *w : {static_cast<QWidget *>(combo_), static_cast<QWidget *>(slider_), static_cast<QWidget *>(spin_)})
         if (w)
