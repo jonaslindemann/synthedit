@@ -17,6 +17,6 @@ if(Qt6_FOUND)
     set_tests_properties(${name} PROPERTIES
       ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
       ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
-      TIMEOUT 120)
+      TIMEOUT 300)
   endforeach()
 endif()

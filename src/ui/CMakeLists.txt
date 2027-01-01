@@ -8,6 +8,8 @@ add_library(synthedit_ui STATIC
   note_keyboard.cpp note_keyboard.hpp
   parameter_widget.cpp parameter_widget.hpp
   patch_editor.cpp patch_editor.hpp
+  status_label.cpp status_label.hpp
+  theme.cpp theme.hpp
   voice_library.cpp voice_library.hpp)
 target_link_libraries(synthedit_ui PUBLIC Qt6::Widgets Qt6::Sql synthcore)
 

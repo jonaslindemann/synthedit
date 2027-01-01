@@ -23,6 +23,8 @@
 #include "note_keyboard.hpp"
 #include "parameter_widget.hpp"
 #include "patch_editor.hpp"
+#include "status_label.hpp"
+#include "theme.hpp"
 #include "voice_library.hpp"
 
 class MainWindow : public QMainWindow {
@@ -34,6 +36,7 @@ public:
 
     void loadSettings(const QSettings &settings);
     void saveSettings(QSettings &settings) const;
+    void setTheme(Theme theme);
 
     // Return false if the file cannot be read or written; the reason is shown.
     // A file with several voices opens in the bank panel.
@@ -83,7 +86,7 @@ private:
     QPushButton *midiButton_ = nullptr; // shows the connection and opens the dialog
     QPushButton *read_, *send_, *saveButton_;
     QLineEdit *name_;
-    QLabel *message_;
+    StatusLabel *message_;
     // The side panel: voices from the synth's bank or a bank file, presets and the library.
     QDockWidget *voicesPanel_;
     QTabWidget *voicesTabs_;
@@ -133,6 +136,7 @@ private:
     QWidget *pages_;
     FmPage *fmPage_ = nullptr; // only for 4-operator synths
     QAction *keyboardOn_;
+    QAction *dark_, *light_;
     QSpinBox *octave_;
     NoteKeyboard *keyboard_;
     QThread thread_;

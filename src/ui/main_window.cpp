@@ -1,5 +1,6 @@
 #include "main_window.hpp"
 
+#include <QActionGroup>
 #include <QCloseEvent>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -19,6 +20,7 @@
 #include <QSaveFile>
 #include <QScrollArea>
 #include <QStandardPaths>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
@@ -65,6 +67,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
       worker_(new MidiWorker(std::move(makeDriver), std::move(backend), timeout))
 {
     buildMenus();
+    setTheme(Theme::Dark);
     auto *central = new QWidget;
     central->setFocusPolicy(Qt::ClickFocus); // a click beside the name ends typing
     auto *layout = new QVBoxLayout(central);
@@ -85,11 +88,9 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     connect(name_, &QLineEdit::returnPressed, name_, &QWidget::clearFocus);
     layout->addWidget(buildTopBar());
 
-    message_ = new QLabel;
+    message_ = new StatusLabel;
     message_->setObjectName("message");
-    message_->setTextFormat(Qt::PlainText);
-    message_->setWordWrap(true);
-    layout->addWidget(message_);
+    statusBar()->addWidget(message_, 1);
     pages_ = buildPages();
     layout->addWidget(pages_, 1);
     layout->addWidget(buildKeyboard());
@@ -192,14 +193,14 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
             return;
         }
         editor_.replace(*patch, tr("Load %1").arg(from));
-        message_->setText(
+        message_->show(
             tr("Loaded voice %1 into %2. Undo brings back the old voice.").arg(from, place(bankPrefix_, home_)));
         setState(false, true);
     });
     connect(worker_, &MidiWorker::voiceSent, this, [this] {
-        message_->setText(sentMessage_.isEmpty()
-                              ? tr("The synth has the voice. Changes are sent to its edit buffer as you make them.")
-                              : std::exchange(sentMessage_, {}));
+        message_->show(sentMessage_.isEmpty()
+                           ? tr("The synth has the voice. Changes are sent to its edit buffer as you make them.")
+                           : std::exchange(sentMessage_, {}));
         setState(false, true);
         continueAfterWrite();
     });
@@ -222,7 +223,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
                 bankConnection_ = reading_;
                 const auto message = tr("Read the bank. Click a voice to edit it. Changed voices are marked with * "
                                         "until you write the bank to the synth.");
-                message_->setText(message);
+                message_->show(message);
                 // A synth that was just connected need not have the window's voice.
                 const bool live = live_ && !newConnection;
                 if (setHome(home) && live)
@@ -246,7 +247,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
                     sendVoice(writtenMessage_);
                     return;
                 }
-                message_->setText(writtenMessage_);
+                message_->show(writtenMessage_);
                 setState(false, false);
                 continueAfterWrite();
             });
@@ -255,7 +256,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     thread_.start();
 
     refreshPorts();
-    message_->setText(tr("Read the synth's voice, or choose one on the left."));
+    message_->show(tr("Read the synth's voice, or choose one on the left."));
     setState(false, false);
     updateTitle();
 }
@@ -642,7 +643,7 @@ void MainWindow::openLibrary(const QString &path)
     } catch (const std::exception &e)
     {
         library_.reset();
-        message_->setText(
+        message_->showProblem(
             tr("Cannot open %1. %2").arg(QDir::toNativeSeparators(path), QString::fromStdString(e.what())));
     }
     voicesTabs_->setTabEnabled(voicesTabs_->indexOf(libraryTab_), library_ != nullptr);
@@ -683,7 +684,7 @@ void MainWindow::showLibrary()
                                    : tr("%1 of %2 voices").arg(items.size()).arg(all));
     } catch (const std::exception &e)
     {
-        message_->setText(QString::fromStdString(e.what()));
+        message_->showProblem(QString::fromStdString(e.what()));
     }
 }
 
@@ -705,11 +706,11 @@ void MainWindow::importVoices(const QStringList &paths)
             text += ' ' + tr("%1 files have no readable voice, for example %2.")
                               .arg(r.skipped.size())
                               .arg(QFileInfo(r.skipped.front()).fileName());
-        message_->setText(text);
+        message_->show(text);
         showTab(libraryTab_);
     } catch (const std::exception &e)
     {
-        message_->setText(tr("Nothing was imported. %1").arg(QString::fromStdString(e.what())));
+        message_->showProblem(tr("Nothing was imported. %1").arg(QString::fromStdString(e.what())));
     }
     QGuiApplication::restoreOverrideCursor();
     showLibrary();
@@ -724,7 +725,7 @@ void MainWindow::addToLibrary()
     const auto voice = *editor_.patch();
     if (const auto damaged = countOutOfRange(voice); damaged > 0)
     {
-        message_->setText(
+        message_->showProblem(
             tr("%1 was not added to the library because it contains invalid values.").arg(displayName(voice)));
         return;
     }
@@ -733,11 +734,11 @@ void MainWindow::addToLibrary()
         const auto added = library_->add(voice);
         const bool sameName = added.name == QString::fromStdString(printable(voice.name())).trimmed();
         if (added.isNew)
-            message_->setText(tr("Added %1 to the library.").arg(displayName(voice)));
+            message_->show(tr("Added %1 to the library.").arg(displayName(voice)));
         else if (sameName)
-            message_->setText(tr("%1 is in the library already.").arg(displayName(voice)));
+            message_->show(tr("%1 is in the library already.").arg(displayName(voice)));
         else
-            message_->setText(tr("This sound is in the library already, as \"%1\".").arg(added.name));
+            message_->show(tr("This sound is in the library already, as \"%1\".").arg(added.name));
         // The library keeps the changes. A file or the bank would still be without them.
         if (sameName && home_ < 0 && file_.isEmpty())
             editor_.undoStack().setClean();
@@ -751,7 +752,7 @@ void MainWindow::addToLibrary()
             }
     } catch (const std::exception &e)
     {
-        message_->setText(tr("Nothing was added. %1").arg(QString::fromStdString(e.what())));
+        message_->showProblem(tr("Nothing was added. %1").arg(QString::fromStdString(e.what())));
     }
 }
 
@@ -772,7 +773,7 @@ void MainWindow::toggleFavourites(const QList<QTreeWidgetItem *> &items)
             markFavourite(item, favourite);
     } catch (const std::exception &e)
     {
-        message_->setText(QString::fromStdString(e.what()));
+        message_->showProblem(QString::fromStdString(e.what()));
     }
 }
 
@@ -792,10 +793,10 @@ void MainWindow::deleteLibraryVoices()
     try
     {
         library_->remove(ids);
-        message_->setText(tr("Deleted %1 from the library.").arg(what));
+        message_->show(tr("Deleted %1 from the library.").arg(what));
     } catch (const std::exception &e)
     {
-        message_->setText(tr("Nothing was deleted. %1").arg(QString::fromStdString(e.what())));
+        message_->showProblem(tr("Nothing was deleted. %1").arg(QString::fromStdString(e.what())));
     }
     showLibrary();
 }
@@ -821,7 +822,7 @@ void MainWindow::loadLibraryVoice(qint64 id)
         voice = library_->voice(id);
     } catch (const std::exception &e)
     {
-        message_->setText(QString::fromStdString(e.what()));
+        message_->showProblem(QString::fromStdString(e.what()));
         return;
     }
     file_.clear();
@@ -831,7 +832,7 @@ void MainWindow::loadLibraryVoice(qint64 id)
         sendVoice();
     else
     {
-        message_->setText(tr("Opened %1. Use Send voice to hear it on the synth.").arg(displayName(*voice)));
+        message_->show(tr("Opened %1. Use Send voice to hear it on the synth.").arg(displayName(*voice)));
         setState(false, false);
     }
 }
@@ -961,6 +962,8 @@ void MainWindow::loadSettings(const QSettings &settings)
     voicesTabs_->setCurrentIndex(settings.value("voices/tab", 0).toInt());
     octave_->setValue(settings.value("keyboard/octave", octave_->value()).toInt());
     keyboardOn_->setChecked(settings.value("keyboard/on", true).toBool());
+    if (settings.value("window/theme").toString() == "light")
+        setTheme(Theme::Light);
     restoreGeometry(settings.value("window/geometry").toByteArray());
 }
 
@@ -975,6 +978,7 @@ void MainWindow::saveSettings(QSettings &settings) const
     settings.setValue("voices/tab", voicesTabs_->currentIndex());
     settings.setValue("keyboard/octave", octave_->value());
     settings.setValue("keyboard/on", keyboardOn_->isChecked());
+    settings.setValue("window/theme", light_->isChecked() ? "light" : "dark");
     settings.setValue("window/geometry", saveGeometry());
 }
 
@@ -1041,6 +1045,25 @@ void MainWindow::buildMenus()
     keyboardOn_->setToolTip(tr("Play notes with the computer's keyboard and the mouse"));
     keyboardOn_->setCheckable(true);
     keyboardOn_->setChecked(true);
+    viewMenu_->addSeparator();
+    auto *themes = new QActionGroup(this);
+    dark_ = themes->addAction(tr("&Dark"));
+    dark_->setObjectName("dark");
+    light_ = themes->addAction(tr("&Light"));
+    light_->setObjectName("light");
+    for (auto *a : {dark_, light_})
+    {
+        a->setCheckable(true);
+        viewMenu_->addAction(a);
+    }
+    connect(dark_, &QAction::triggered, this, [this] { setTheme(Theme::Dark); });
+    connect(light_, &QAction::triggered, this, [this] { setTheme(Theme::Light); });
+}
+
+void MainWindow::setTheme(Theme theme)
+{
+    (theme == Theme::Dark ? dark_ : light_)->setChecked(true);
+    applyTheme(theme);
 }
 
 bool MainWindow::checkPorts()
@@ -1048,7 +1071,7 @@ bool MainWindow::checkPorts()
     const auto c = connection();
     if (!c.in.empty() && !c.out.empty())
         return true;
-    message_->setText(tr("Choose a MIDI input and output first."));
+    message_->showProblem(tr("Choose a MIDI input and output first."));
     midiDialog_->open();
     return false;
 }
@@ -1058,7 +1081,7 @@ void MainWindow::readVoice()
     if (!checkPorts())
         return;
     setState(true, live_);
-    message_->setText(tr("Reading the voice..."));
+    message_->show(tr("Reading the voice..."));
     QMetaObject::invokeMethod(worker_, [w = worker_, c = connection()] { w->readVoice(c); });
 }
 
@@ -1068,7 +1091,7 @@ void MainWindow::sendVoice(const QString &doneMessage)
         return;
     sentMessage_ = doneMessage;
     setState(true, live_);
-    message_->setText(tr("Sending the voice..."));
+    message_->show(tr("Sending the voice..."));
     QMetaObject::invokeMethod(worker_,
                               [w = worker_, c = connection(), patch = *editor_.patch()] { w->sendVoice(c, patch); });
 }
@@ -1093,7 +1116,7 @@ void MainWindow::loadPresetInto()
 void MainWindow::requestPreset()
 {
     setState(true, live_);
-    message_->setText(tr("Loading the voice..."));
+    message_->show(tr("Loading the voice..."));
     QMetaObject::invokeMethod(worker_, [w = worker_, c = connection(), bank = presetBank(),
                                         number = presetList_->currentRow()] { w->selectVoice(c, bank, number); });
 }
@@ -1104,7 +1127,7 @@ void MainWindow::readBank()
     if (!bank || !checkPorts() || !mayDiscardBank([this] { readBank(); }))
         return;
     setState(true, live_);
-    message_->setText(tr("Reading the bank..."));
+    message_->show(tr("Reading the bank..."));
     reading_ = connection();
     QMetaObject::invokeMethod(worker_, [w = worker_, c = connection(), bank = *bank] { w->readBank(c, bank); });
 }
@@ -1151,7 +1174,7 @@ void MainWindow::loadBankVoice(int row)
         sendVoice();
     else
     {
-        message_->setText(tr("Opened %1. Use Send voice to hear it on the synth.").arg(displayName(patch)));
+        message_->show(tr("Opened %1. Use Send voice to hear it on the synth.").arg(displayName(patch)));
         setState(false, false);
     }
 }
@@ -1183,7 +1206,7 @@ void MainWindow::showVoice(const Patch &patch, const QString &message)
     file_.clear();
     setHome(-1);
     editor_.load(patch);
-    message_->setText(message + ' ' + tr("Changes are sent to the synth's edit buffer as you make them."));
+    message_->show(message + ' ' + tr("Changes are sent to the synth's edit buffer as you make them."));
     setState(false, true);
 }
 
@@ -1194,15 +1217,16 @@ void MainWindow::onVoiceRead(const Patch &patch)
     {
         if (!mayDiscardChanges())
         {
-            message_->setText(tr("The synth has a different voice. Changes here are not sent to it; use Send voice to "
-                                 "replace its voice with this one."));
+            message_->showProblem(
+                tr("The synth has a different voice. Changes here are not sent to it; use Send voice to "
+                   "replace its voice with this one."));
             setState(false, false);
             return;
         }
         showVoice(patch, tr("Read the synth's voice."));
         return;
     }
-    message_->setText(tr("Changes are sent to the synth's edit buffer as you make them."));
+    message_->show(tr("Changes are sent to the synth's edit buffer as you make them."));
     setState(false, true);
 }
 
@@ -1214,7 +1238,7 @@ void MainWindow::showFailure(const QString &message)
     loadingInto_ = false;
     auto text = std::exchange(sentMessage_, {}); // what went well before this
     text += (text.isEmpty() ? "" : " ") + message;
-    message_->setText(editor_.patch() ? text + ' ' + tr("Changes are not sent to the synth.") : text);
+    message_->showProblem(editor_.patch() ? text + ' ' + tr("Changes are not sent to the synth.") : text);
     setState(false, false);
 }
 
@@ -1291,12 +1315,13 @@ bool MainWindow::openFile(const QString &path)
                                                          static_cast<std::size_t>(content.size())});
     } catch (const NoDumpError &)
     {
-        message_->setText(tr("%1 does not contain any complete %2 voice.")
-                              .arg(QFileInfo(path).fileName(), QString::fromStdString(device_->model)));
+        message_->showProblem(tr("%1 does not contain any complete %2 voice.")
+                                  .arg(QFileInfo(path).fileName(), QString::fromStdString(device_->model)));
         return false;
     } catch (const std::exception &e)
     {
-        message_->setText(tr("Cannot open %1: %2").arg(QFileInfo(path).fileName(), QString::fromStdString(e.what())));
+        message_->showProblem(
+            tr("Cannot open %1: %2").arg(QFileInfo(path).fileName(), QString::fromStdString(e.what())));
         return false;
     }
     if (voices.size() > 1)
@@ -1307,7 +1332,7 @@ bool MainWindow::openFile(const QString &path)
         if (home_ >= 0)
             editor_.undoStack().setClean(); // its changes were dealt with just now
         directory_ = QFileInfo(path).absolutePath();
-        message_->setText(tr("Opened %1 with %2 voices. Click one to load it.").arg(name).arg(voices.size()));
+        message_->show(tr("Opened %1 with %2 voices. Click one to load it.").arg(name).arg(voices.size()));
         showBank(std::move(voices), content, name, {});
         setState(false, live_);
         return true;
@@ -1322,7 +1347,7 @@ bool MainWindow::openFile(const QString &path)
         sendVoice();
     else
     {
-        message_->setText(tr("Opened %1. Use Send voice to hear it on the synth.").arg(QFileInfo(path).fileName()));
+        message_->show(tr("Opened %1. Use Send voice to hear it on the synth.").arg(QFileInfo(path).fileName()));
         setState(false, false);
     }
     return true;
@@ -1350,13 +1375,13 @@ bool MainWindow::saveFile(const QString &path)
         dump.append(reinterpret_cast<const char *>(m.data()), static_cast<qsizetype>(m.size()));
     if (const auto error = writeFile(path, dump); !error.isEmpty())
     {
-        message_->setText(tr("Cannot save %1: %2").arg(QFileInfo(path).fileName(), error));
+        message_->showProblem(tr("Cannot save %1: %2").arg(QFileInfo(path).fileName(), error));
         return false;
     }
     file_ = path;
     directory_ = QFileInfo(path).absolutePath();
     editor_.undoStack().setClean();
-    message_->setText(tr("Saved %1.").arg(QFileInfo(path).fileName()));
+    message_->show(tr("Saved %1.").arg(QFileInfo(path).fileName()));
     updateTitle();
     return true;
 }
@@ -1367,7 +1392,7 @@ void MainWindow::initializeBank()
         return;
     if (!(connection() == bankConnection_))
     {
-        message_->setText(tr("The MIDI ports or channel have changed. Read the bank again first."));
+        message_->showProblem(tr("The MIDI ports or channel have changed. Read the bank again first."));
         return;
     }
     std::vector<Patch> voices;
@@ -1376,7 +1401,7 @@ void MainWindow::initializeBank()
         voices = filledWithFirst(bankStored_);
     } catch (const std::exception &e)
     {
-        message_->setText(tr("Cannot initialize the bank: %1.").arg(QString::fromStdString(e.what())));
+        message_->showProblem(tr("Cannot initialize the bank: %1.").arg(QString::fromStdString(e.what())));
         return;
     }
     const auto answer = askToReplaceBank(
@@ -1399,7 +1424,7 @@ bool MainWindow::writeChecked(const std::vector<Patch> &voices, const QString &m
     // Never overwrite a bank that has not been shown.
     if (!(connection() == bankConnection_))
     {
-        message_->setText(tr("The MIDI ports or channel have changed. Read the bank again first."));
+        message_->showProblem(tr("The MIDI ports or channel have changed. Read the bank again first."));
         return false;
     }
     startWriting(bankIndex_, bankConnection_, bankInterrupted_ ? std::vector<Patch>{} : bankStored_, voices, message,
@@ -1415,7 +1440,7 @@ void MainWindow::startWriting(std::size_t bank, const Connection &connection, co
     writeConnection_ = connection;
     writtenMessage_ = doneMessage;
     setState(true, live_);
-    message_->setText(message);
+    message_->show(message);
     QMetaObject::invokeMethod(worker_, [w = worker_, connection, bank, expected, voices] {
         w->writeBank(connection, bank, expected, voices);
     });
@@ -1447,7 +1472,7 @@ void MainWindow::readBankToReplace(std::size_t bank)
     replacing_ = bank;
     reading_ = connection();
     setState(true, live_);
-    message_->setText(tr("Reading the synth's old bank..."));
+    message_->show(tr("Reading the synth's old bank..."));
     QMetaObject::invokeMethod(worker_, [w = worker_, c = reading_, bank] { w->readBank(c, bank); });
 }
 
@@ -1480,7 +1505,7 @@ void MainWindow::replaceBank(const std::vector<Patch> &old, const QByteArray &ol
                      tr("The voices from %1 are now stored in the synth.").arg(bankName_));
     else
     {
-        message_->setText(tr("Nothing was written. The synth still has its old bank."));
+        message_->show(tr("Nothing was written. The synth still has its old bank."));
         setState(false, live);
     }
 }
@@ -1591,7 +1616,7 @@ void MainWindow::storeVoice()
     if (bankVoices_.empty())
     {
         showTab(bankTab_);
-        message_->setText(tr("Read the bank first, then choose where in it to put the voice."));
+        message_->showProblem(tr("Read the bank first, then choose where in it to put the voice."));
         return;
     }
     if (const int row = askForPlace(); row >= 0)
@@ -1606,9 +1631,9 @@ void MainWindow::storeVoiceAt(int row)
     bankList_->setCurrentRow(row);
     keepEditInBank();
     const auto where = place(bankPrefix_, row);
-    message_->setText(bankFromSynth_
-                          ? tr("The voice is in the bank list at %1. Use Write bank to synth to store it.").arg(where)
-                          : tr("The voice is in the bank list at %1. Use Save bank as to save it.").arg(where));
+    message_->show(bankFromSynth_
+                       ? tr("The voice is in the bank list at %1. Use Write bank to synth to store it.").arg(where)
+                       : tr("The voice is in the bank list at %1. Use Save bank as to save it.").arg(where));
 }
 
 void MainWindow::revertVoice(int row)
@@ -1681,11 +1706,11 @@ bool MainWindow::writeBankFile(const QString &path, const QByteArray &content)
 {
     if (const auto error = writeFile(path, content); !error.isEmpty())
     {
-        message_->setText(tr("Cannot save %1: %2").arg(QFileInfo(path).fileName(), error));
+        message_->showProblem(tr("Cannot save %1: %2").arg(QFileInfo(path).fileName(), error));
         return false;
     }
     directory_ = QFileInfo(path).absolutePath();
-    message_->setText(tr("Saved the bank as %1.").arg(QFileInfo(path).fileName()));
+    message_->show(tr("Saved the bank as %1.").arg(QFileInfo(path).fileName()));
     return true;
 }
 

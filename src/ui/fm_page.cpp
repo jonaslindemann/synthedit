@@ -1,6 +1,8 @@
 #include "fm_page.hpp"
 
+#include <QEvent>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 
@@ -43,7 +45,7 @@ FmPage::FmPage(const DeviceDescription &device, QWidget *parent)
         values_[i] = device.parameters[i].min;
     }
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 2, 6, 2);
+    layout->setContentsMargins(6, 12, 6, 2);
     layout->addWidget(buildVoice());
     auto *right = new QVBoxLayout;
     layout->addLayout(right, 1);
@@ -65,6 +67,7 @@ FmPage::FmPage(const DeviceDescription &device, QWidget *parent)
     }
     connect(cards_, &QButtonGroup::idClicked, this, &FmPage::select);
     connect(algorithm_, &AlgorithmView::operatorClicked, this, &FmPage::select);
+    drawWaveforms();
     updateAlgorithm();
     select(1);
 }
@@ -156,6 +159,7 @@ QWidget *FmPage::buildOperator(int op)
                 emit edited(indices[static_cast<std::size_t>(parameter)], raw, gesture);
             });
     auto *more = new QHBoxLayout;
+    more->setSpacing(8);
     more->addWidget(new QLabel(tr("Rate scaling")));
     more->addWidget(control(id + "rateScaling"));
     more->addStretch(1);
@@ -175,10 +179,9 @@ QWidget *FmPage::buildOperator(int op)
     auto *waveform = control(id + "waveform");
     if (auto *list = waveform->findChild<QComboBox *>())
     {
+        waveforms_.push_back(list);
         list->setIconSize({24, 16});
         list->setMinimumWidth(92);
-        for (int i = 0; i < list->count(); ++i)
-            list->setItemIcon(i, waveformPicture(i, list->iconSize(), palette()));
     }
     place(grid, 0, 0, tr("Wave"), waveform);
     place(grid, 0, 1, tr("Mode"), control(id + "fixed"));
@@ -215,6 +218,20 @@ void FmPage::select(int op)
     details_->setCurrentIndex(op - 1);
     cards_->button(op)->setChecked(true);
     algorithm_->setSelected(op);
+}
+
+void FmPage::drawWaveforms()
+{
+    for (auto *list : waveforms_)
+        for (int i = 0; i < list->count(); ++i)
+            list->setItemIcon(i, waveformPicture(i, list->iconSize(), QGuiApplication::palette()));
+}
+
+void FmPage::changeEvent(QEvent *event)
+{
+    if (event->type() == QEvent::PaletteChange)
+        drawWaveforms();
+    QWidget::changeEvent(event);
 }
 
 void FmPage::updateAlgorithm()

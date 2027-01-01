@@ -2,6 +2,7 @@
 #include <QAction>
 #include <QMenu>
 #include <QPainter>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -426,6 +427,23 @@ private slots:
         QVERIFY(!undo()->isEnabled());
         read();
         QCOMPARE(slider->value(), 90);
+    }
+
+    void showsMessagesInStatusBar()
+    {
+        auto *label = find<StatusLabel>("message");
+        QVERIFY(window_->statusBar()->isAncestorOf(label));
+        read();
+        QVERIFY(!label->isProblem());
+        choose("Silent");
+        read();
+        QVERIFY(label->isProblem());
+        QCOMPARE(label->toolTip(), message()); // all of it, even if it does not fit
+        if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+            QVERIFY(window_->grab().save(shot + "problem.png"));
+        choose("Synth");
+        read();
+        QVERIFY(!label->isProblem());
     }
 
     void reportsFailures()
@@ -1396,6 +1414,36 @@ private slots:
         key(QEvent::KeyPress, 0x2C);
         window_.reset(); // closing
         QVERIFY(plays(onOff));
+    }
+
+    void changesTheme()
+    {
+        const auto lightness = [&] { return window_->palette().color(QPalette::Window).lightness(); };
+        auto *waves = control<QComboBox>("op1.waveform");
+        const auto picture = [&] { return waves->itemIcon(0).pixmap(24, 16).toImage(); };
+        QVERIFY(action("dark")->isChecked());
+        QVERIFY(lightness() < 60);
+        const auto dark = picture();
+        read();
+        for (const char *name : {"light", "dark"})
+        {
+            action(name)->trigger();
+            QTest::qWait(50);
+            QCOMPARE(lightness() > 200, QString(name) == "light");
+            QCOMPARE(picture() != dark, QString(name) == "light");
+            if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+                QVERIFY(window_->grab().save(shot + name + ".png"));
+        }
+        // Remembered.
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath("s.ini"), QSettings::IniFormat);
+        action("light")->trigger();
+        window_->saveSettings(settings);
+        init();
+        QVERIFY(action("dark")->isChecked());
+        window_->loadSettings(settings);
+        QVERIFY(action("light")->isChecked());
+        QVERIFY(lightness() > 200);
     }
 
     void remembersSettings()

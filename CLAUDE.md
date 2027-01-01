@@ -104,10 +104,14 @@ depend only on `core`.
   out. Adding a sound the library has changes nothing. Change `kVersion` and add a migration when changing the tables.
 
 - Window layout: one row on top (voice name, Save menu, read, send, MIDI button), one side
-  panel with the tabs Bank, Presets and Library, then the editor and keyboard. MIDI ports are
+  panel with the tabs Bank, Presets and Library, then the editor and keyboard, and messages in
+  the status bar (`showProblem` for what went wrong, in the warning colour). MIDI ports are
   in a dialog. Every command is in the menus; a tab shows at most one button, and only when it
   can do something. Actions on one voice of a list are in its right-click menu. Add new
   commands to the menus, not as buttons.
+- Colours are in `theme.cpp`: a palette and a small style sheet over Qt's Fusion style, dark
+  (default) or light. Drawings take their colours from the palette; do not write colours
+  elsewhere, and do not style number boxes in the sheet (Qt then drops their arrows).
 - The UI is "live" while the synth is known to hold the window's voice; only then
   are edits sent. A failure ends that but keeps the voice in the window.
 - Selecting a stored voice: see Selector in the Yamaha driver. It reads the
@@ -180,6 +184,6 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-Dark theme with one accent colour, then tags and renaming in the library. The TX81Z is connected through the
+Tags and renaming in the library. The TX81Z is connected through the
 WIDI Uhost. `.syx` files are ignored by git; the factory banks are in `assets/banks/`
 on the developer's computer only.
