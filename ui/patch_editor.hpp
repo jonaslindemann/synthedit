@@ -25,12 +25,16 @@ public:
     // Edits with the same non-zero gesture (one slider drag) undo as one step.
     void setValue(int index, int raw, int gesture);
 
+    void setName(const std::string &name);
+
 signals:
     void loaded();
     void valueChanged(int index, int raw); // by an edit, undo or redo
+    void nameChanged();                    // likewise
 
 private:
     class SetValue;
+    class SetName;
     std::optional<synth::Patch> patch_;
     QUndoStack undo_;
 

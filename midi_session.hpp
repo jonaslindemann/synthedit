@@ -117,6 +117,61 @@ inline FetchResult fetchEditBuffer(const SynthDriver &driver, PacedSender &sende
     return r;
 }
 
+// Loads a stored voice into the edit buffer and reads it. If that fails, the edit
+// buffer and the synth's settings are put back as they were.
+inline FetchResult selectVoice(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox, std::size_t bank,
+                               int number, Millis timeout)
+{
+    auto before = fetchEditBuffer(driver, sender, inbox, timeout);
+    if (!before.patch)
+        return before;
+    const auto selector = driver.selectVoice(*before.patch, bank, number);
+    const auto enqueue = [&](std::vector<VoiceSelector::Message> messages) {
+        for (auto &m : messages)
+            sender.enqueue(std::move(m.data), {}, m.pause);
+    };
+    const auto fail = [&](std::string error) {
+        const auto hint = selector->cancelHint();
+        enqueue(selector->cancel());
+        for (auto &m : driver.encodeEditBuffer(*before.patch))
+            sender.enqueue(std::move(m));
+        while (sender.pending() > 0)
+            if (!sender.pump(Clock::now()))
+                inbox.waitPop(Millis(1));
+        FetchResult r;
+        r.error = std::move(error) + (hint.empty() ? "" : ". " + hint);
+        return r;
+    };
+
+    enqueue(selector->start());
+    auto deadline = Clock::now() + timeout;
+    for (bool done = false; !done;)
+    {
+        sender.pump(Clock::now());
+        // Waiting for an answer starts when everything has been sent.
+        if (sender.pending() > 0)
+            deadline = Clock::now() + timeout;
+        else if (Clock::now() >= deadline)
+            return fail("the synth stopped answering while selecting the voice");
+        const auto m = inbox.waitPop(Millis(5));
+        if (!m)
+            continue;
+        auto step = selector->feed(*m);
+        if (!step.error.empty())
+            return fail(std::move(step.error));
+        enqueue(std::move(step.send));
+        done = step.done;
+    }
+    auto after = fetchEditBuffer(driver, sender, inbox, timeout);
+    if (after.patch && !selector->succeeded(*after.patch))
+        return fail("the synth did not load the voice");
+    return after;
+}
+
+struct NoDumpError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 // Decodes saved SysEx, e.g. a .syx file holding one dump. Throws if the data has
 // no complete, valid dump for this driver (including its channel).
 inline Patch decodeDump(const SynthDriver &driver, std::span<const std::uint8_t> sysex)
@@ -132,7 +187,21 @@ inline Patch decodeDump(const SynthDriver &driver, std::span<const std::uint8_t>
         if (step.patch)
             return std::move(*step.patch);
     }
-    throw std::runtime_error("no complete voice dump found");
+    throw NoDumpError("no complete voice dump found");
+}
+
+using DriverFactory = std::function<std::unique_ptr<SynthDriver>(int deviceId)>;
+
+// Same, for a file that may come from a synth on any device id (channel).
+inline Patch decodeDumpFromAnyDevice(const DriverFactory &makeDriver, std::span<const std::uint8_t> sysex)
+{
+    for (int id = 0; id < 16; ++id)
+        try
+        {
+            return decodeDump(*makeDriver(id), sysex);
+        } catch (const NoDumpError &)
+        {}
+    throw NoDumpError("no complete voice dump found");
 }
 
 // Reads a value as the user sees it (a label, or a number including

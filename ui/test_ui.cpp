@@ -1,6 +1,5 @@
 // Drives the real window against a simulated TX81Z; needs no hardware.
 #include <QAction>
-#include <QMenuBar>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
@@ -18,6 +17,8 @@ class TestUi : public QObject {
 
     std::shared_ptr<const DeviceDescription> device_;
     std::unique_ptr<MainWindow> window_;
+    int asked_ = 0;
+    MainWindow::Answer answer_{};
     std::mutex mutex_;
     std::vector<Bytes> played_; // short messages the synth received
 
@@ -45,9 +46,28 @@ class TestUi : public QObject {
         QVERIFY(!button->isEnabled());
         QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 5000);
     }
+    void send()
+    {
+        auto *button = find<QPushButton>("send");
+        button->click();
+        QVERIFY(!button->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 5000);
+    }
+    void rename(const QString &name)
+    {
+        auto *edit = find<QLineEdit>("voiceName");
+        edit->setFocus();
+        edit->selectAll();
+        QTest::keyClicks(edit, name);
+        QTest::keyClick(edit, Qt::Key_Return);
+    }
+    QString message()
+    {
+        return find<QLabel>("message")->text();
+    }
     QString voice()
     {
-        return find<QLabel>("voiceName")->text();
+        return find<QLineEdit>("voiceName")->text();
     }
     std::vector<Bytes> played()
     {
@@ -87,7 +107,7 @@ class TestUi : public QObject {
     }
     QAction *undo()
     {
-        return window_->menuBar()->actions().front()->menu()->actions().front();
+        return window_->findChild<QAction *>("undo");
     }
 
 private slots:
@@ -119,6 +139,12 @@ private slots:
         };
         window_ = std::make_unique<MainWindow>(
             device_, [d = device_](int ch) { return std::make_unique<Yamaha4OpDriver>(d, ch); }, backend, Millis(400));
+        window_->askToSave = [this] {
+            ++asked_;
+            return answer_;
+        };
+        asked_ = 0;
+        answer_ = MainWindow::Answer::Discard;
         window_->resize(1280, 800);
         window_->show();
         find<QSpinBox>("channel")->setValue(3);
@@ -203,14 +229,186 @@ private slots:
         choose("Silent");
         read();
         QVERIFY(find<QLabel>("message")->text().contains("channel is 3"));
-        QVERIFY(!control<QSlider>("op1.level")->isEnabled());
+        QVERIFY(find<QLabel>("message")->text().contains("not sent"));
+        QVERIFY(!find<NoteKeyboard>("keyboard")->isEnabled());
+        // The voice survives and can still be edited, then sent once possible.
+        QCOMPARE(voice(), "LatelyTest");
+        control<QSpinBox>("op1.level")->setValue(33);
         find<QComboBox>("midiOut")->setCurrentText("Broken");
         read();
-        QCOMPARE(find<QLabel>("message")->text(), "cannot open port");
+        QVERIFY(find<QLabel>("message")->text().startsWith("cannot open port"));
         choose("Synth");
+        send();
+        QVERIFY(find<NoteKeyboard>("keyboard")->isEnabled());
+        read();
+        QCOMPARE(asked_, 0); // same voice, so nothing to lose
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 33);
+        QVERIFY(control<QSlider>("op1.level")->isEnabled());
+    }
+
+    void renames()
+    {
+        startPlaying();
+        QVERIFY(!window_->isWindowModified());
+        rename(QString::fromUtf8("My \xc3\xa5Voice 12345")); // not ASCII, and too long
+        QCOMPARE(voice(), "My Voice 1");
+        QVERIFY(!find<QLineEdit>("voiceName")->hasFocus());
+        QVERIFY(window_->isWindowModified());
+        QVERIFY(window_->windowTitle().startsWith("My Voice 1"));
+        control<QSpinBox>("op1.level")->setValue(44);
+        QVERIFY(plays({})); // typing a name plays nothing
+
+        // The synth has the new name and the edit made after it.
+        read();
+        QCOMPARE(asked_, 0);
+        QCOMPARE(voice(), "My Voice 1");
+        undo()->trigger();
+        undo()->trigger();
+        QCOMPARE(voice(), "LatelyTest");
+        QVERIFY(!window_->isWindowModified());
         read();
         QCOMPARE(voice(), "LatelyTest");
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 90);
+    }
+
+    void savesAndOpensFiles()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("voice.syx");
+        read();
+        rename("Saved");
+        control<QSpinBox>("op1.level")->setValue(11);
+        QVERIFY(window_->saveFile(path));
+        QVERIFY(!window_->isWindowModified());
+        QVERIFY(window_->windowTitle().startsWith("voice.syx"));
+        QCOMPARE(QFileInfo(path).size(), 142);
+
+        // Opening sends the voice to the connected synth.
+        rename("Other");
+        control<QSpinBox>("op1.level")->setValue(99);
+        QVERIFY(window_->openFile(path));
+        QCOMPARE(asked_, 1);
+        QTRY_VERIFY(find<QPushButton>("read")->isEnabled());
+        QVERIFY(message().startsWith("The synth has the voice"));
+        QCOMPARE(voice(), "Saved");
+        read();
+        QCOMPARE(asked_, 1);
+        QCOMPARE(voice(), "Saved");
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 11);
+
+        // Without a synth, and with another channel than the file's.
+        init();
+        find<QSpinBox>("channel")->setValue(9);
+        QVERIFY(window_->openFile(path));
+        QCOMPARE(voice(), "Saved");
         QVERIFY(control<QSlider>("op1.level")->isEnabled());
+        QVERIFY(!find<NoteKeyboard>("keyboard")->isEnabled());
+        control<QSpinBox>("op1.level")->setValue(12);
+        find<QSpinBox>("channel")->setValue(3);
+        send();
+        QVERIFY(find<NoteKeyboard>("keyboard")->isEnabled());
+        read();
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 12);
+    }
+
+    void refusesBadFiles()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("voice.syx");
+        read();
+        QVERIFY(window_->saveFile(path));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        auto data = file.readAll();
+        data[60] = static_cast<char>(data[60] ^ 1);
+        file.seek(0);
+        file.write(data);
+        file.close();
+        control<QSpinBox>("op1.level")->setValue(5);
+        QVERIFY(!window_->openFile(path));
+        QVERIFY(message().contains("checksum error"));
+        QVERIFY(file.resize(41));
+        QVERIFY(!window_->openFile(path));
+        QVERIFY(message().contains("does not contain a single TX81Z voice"));
+        QVERIFY(!window_->openFile(dir.filePath("missing.syx")));
+        QVERIFY(!window_->saveFile(dir.filePath("no/such/folder.syx")));
+        QVERIFY(window_->isWindowModified());
+        QCOMPARE(asked_, 0);
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 5);
+    }
+
+    void asksBeforeLosingChanges()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("voice.syx");
+        read();
+        QVERIFY(window_->saveFile(path));
+        control<QSpinBox>("op1.level")->setValue(5);
+
+        answer_ = MainWindow::Answer::Cancel;
+        QVERIFY(!window_->close());
+        QVERIFY(!window_->openFile(path));
+        QCOMPARE(asked_, 2);
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 5);
+
+        // The synth got another voice meanwhile (here: a reconnected fake).
+        choose("Silent");
+        read();
+        choose("Synth");
+        read();
+        QCOMPARE(asked_, 3);
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 5);
+        QVERIFY(message().startsWith("The synth has a different voice"));
+        QVERIFY(!find<NoteKeyboard>("keyboard")->isEnabled());
+
+        answer_ = MainWindow::Answer::Save;
+        QVERIFY(window_->close());
+        QCOMPARE(asked_, 4);
+        init();
+        QVERIFY(window_->openFile(path));
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 5);
+    }
+
+    void loadsStoredVoices()
+    {
+        auto *load = find<QPushButton>("load");
+        const auto choose = [&](int bank, int number) {
+            find<QComboBox>("bank")->setCurrentIndex(bank);
+            find<QSpinBox>("number")->setValue(number);
+            load->click();
+            QVERIFY(!load->isEnabled());
+            QTRY_VERIFY_WITH_TIMEOUT(load->isEnabled(), 8000);
+        };
+        choose(1, 5); // also connects
+        QCOMPARE(voice(), "A5");
+        QVERIFY(message().startsWith("Loaded voice A05."));
+        QVERIFY(find<NoteKeyboard>("keyboard")->isEnabled());
+        QVERIFY(!window_->isWindowModified());
+
+        // Cancel keeps the voice here and on the synth.
+        control<QSpinBox>("op1.level")->setValue(77);
+        answer_ = MainWindow::Answer::Cancel;
+        find<QComboBox>("bank")->setCurrentIndex(4);
+        load->click();
+        QVERIFY(load->isEnabled());
+        QCOMPARE(asked_, 1);
+        read();
+        QCOMPARE(asked_, 1);
+        QCOMPARE(voice(), "A5");
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 77);
+
+        answer_ = MainWindow::Answer::Discard;
+        choose(4, 32);
+        QCOMPARE(asked_, 2);
+        QCOMPARE(voice(), "D32");
+        read();
+        QCOMPARE(voice(), "D32");
+
+        this->choose("Silent");
+        choose(0, 1);
+        QCOMPARE(voice(), "D32"); // still here, but not connected
+        QVERIFY(message().contains("No answer"));
+        QVERIFY(!find<NoteKeyboard>("keyboard")->isEnabled());
     }
 
     void playsComputerKeyboard()

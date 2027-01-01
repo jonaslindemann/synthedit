@@ -1,10 +1,17 @@
 #include "main_window.hpp"
 
+#include <QCloseEvent>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QMenuBar>
+#include <QMessageBox>
+#include <QRegularExpression>
+#include <QRegularExpressionValidator>
+#include <QSaveFile>
 #include <QScrollArea>
+#include <QStandardPaths>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
@@ -25,40 +32,44 @@ void fill(QComboBox &box, const std::vector<std::string> &names)
 
 MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFactory makeDriver, MidiBackend backend,
                        Millis timeout)
-    : device_(std::move(device)), backend_(backend),
+    : device_(std::move(device)), makeDriver_(makeDriver), backend_(backend),
+      directory_(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)),
       worker_(new MidiWorker(std::move(makeDriver), std::move(backend), timeout))
 {
-    setWindowTitle(QString::fromStdString(device_->manufacturer + " " + device_->model) + " - synthedit");
+    buildMenus();
+    auto *central = new QWidget;
+    central->setFocusPolicy(Qt::ClickFocus); // a click beside the name ends typing
+    auto *layout = new QVBoxLayout(central);
+    layout->addWidget(buildConnectionBar());
 
-    auto *edit = menuBar()->addMenu(tr("&Edit"));
-    auto *undo = editor_.undoStack().createUndoAction(this);
-    undo->setShortcut(QKeySequence::Undo);
-    auto *redo = editor_.undoStack().createRedoAction(this);
-    redo->setShortcut(QKeySequence::Redo);
-    edit->addActions({undo, redo});
-
-    name_ = new QLabel(tr("No voice loaded"));
+    name_ = new QLineEdit;
     name_->setObjectName("voiceName");
-    name_->setTextFormat(Qt::PlainText);
+    name_->setAccessibleName(tr("Voice name"));
+    name_->setPlaceholderText(tr("No voice"));
+    name_->setMaxLength(static_cast<int>(device_->patchName.length));
+    name_->setValidator(new QRegularExpressionValidator(QRegularExpression("[ -~]*"), name_)); // ASCII
     auto font = name_->font();
     font.setPointSizeF(font.pointSizeF() * 1.6);
     font.setBold(true);
     name_->setFont(font);
+    name_->setMaximumWidth(QFontMetrics(font).horizontalAdvance('W') * (name_->maxLength() + 2));
+    connect(name_, &QLineEdit::editingFinished, this, [this] { editor_.setName(name_->text().toStdString()); });
+    connect(name_, &QLineEdit::returnPressed, name_, &QWidget::clearFocus);
+    auto *nameRow = new QHBoxLayout;
+    nameRow->addWidget(name_);
+    nameRow->addStretch(1);
+    nameRow->addWidget(buildSelectBar());
+    layout->addLayout(nameRow);
+
     message_ = new QLabel;
     message_->setObjectName("message");
     message_->setTextFormat(Qt::PlainText);
     message_->setWordWrap(true);
-
-    auto *central = new QWidget;
-    auto *layout = new QVBoxLayout(central);
-    layout->addWidget(buildConnectionBar());
-    layout->addWidget(name_);
     layout->addWidget(message_);
     pages_ = buildPages();
     layout->addWidget(pages_, 1);
-    setCentralWidget(central);
-    pages_->setEnabled(false);
     layout->addWidget(buildKeyboard());
+    setCentralWidget(central);
 
     connect(&editor_, &PatchEditor::loaded, this, [this] {
         const auto &patch = *editor_.patch();
@@ -68,26 +79,55 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     });
     connect(&editor_, &PatchEditor::valueChanged, this, [this](int index, int raw) {
         widgets_[static_cast<std::size_t>(index)]->setValue(raw);
-        QMetaObject::invokeMethod(worker_,
-                                  [w = worker_, patch = *editor_.patch(), index] { w->sendParameter(patch, index); });
+        if (live_)
+            QMetaObject::invokeMethod(
+                worker_, [w = worker_, patch = *editor_.patch(), index] { w->sendParameter(patch, index); });
     });
+    connect(&editor_, &PatchEditor::nameChanged, this, [this] {
+        name_->setText(QString::fromStdString(editor_.patch()->name()));
+        updateTitle();
+        if (live_)
+            QMetaObject::invokeMethod(worker_, [w = worker_, patch = *editor_.patch()] { w->queueVoice(patch); });
+    });
+    connect(&editor_.undoStack(), &QUndoStack::cleanChanged, this, &MainWindow::updateTitle);
+
+    askToSave = [this] {
+        const auto answer =
+            QMessageBox::warning(this, tr("Unsaved changes"),
+                                 tr("Save the changes to \"%1\"?").arg(QString::fromStdString(editor_.patch()->name())),
+                                 QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+        return answer == QMessageBox::Save      ? Answer::Save
+               : answer == QMessageBox::Discard ? Answer::Discard
+                                                : Answer::Cancel;
+    };
 
     worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
-    connect(worker_, &MidiWorker::voiceRead, this, [this](const std::shared_ptr<Patch> &patch) {
-        editor_.load(*patch);
-        message_->setText(tr("Changes are sent to the synth's edit buffer as you make them."));
-        setReading(false);
+    connect(worker_, &MidiWorker::voiceRead, this,
+            [this](const std::shared_ptr<Patch> &patch) { onVoiceRead(*patch); });
+    connect(worker_, &MidiWorker::voiceSelected, this, [this](const std::shared_ptr<Patch> &patch) {
+        showVoice(*patch, tr("Loaded voice %1%2.")
+                              .arg(QString::fromStdString(device_->banks[bank_->currentIndex()].id))
+                              .arg(number_->value(), 2, 10, QChar('0')));
+    });
+    connect(worker_, &MidiWorker::voiceSent, this, [this] {
+        message_->setText(tr("The synth has the voice. Changes are sent to its edit buffer as you make them."));
+        setState(false, true);
     });
     connect(worker_, &MidiWorker::failed, this, &MainWindow::showFailure);
     thread_.start();
 
     refreshPorts();
-    message_->setText(tr("Choose the synth's MIDI ports and channel, then read its current voice."));
+    message_->setText(tr("Choose the synth's MIDI ports and channel and read its voice, or open a voice file."));
+    setState(false, false);
+    updateTitle();
 }
 
 MainWindow::~MainWindow()
 {
+    // The undo stack reports changes even while it is destroyed, after members
+    // that updateTitle needs.
+    editor_.undoStack().disconnect(this);
     keyboard_->releaseAll();
     // Let the last edits reach the synth before the port closes.
     QMetaObject::invokeMethod(worker_, [w = worker_] { w->flush(); }, Qt::BlockingQueuedConnection);
@@ -126,9 +166,45 @@ QWidget *MainWindow::buildConnectionBar()
     layout->addWidget(refresh);
     layout->addStretch(1);
     layout->addWidget(read_);
+    send_ = new QPushButton(tr("&Send voice"));
+    send_->setObjectName("send");
+    layout->addWidget(send_);
+    connect(send_, &QPushButton::clicked, this, &MainWindow::sendVoice);
     connect(refresh, &QPushButton::clicked, this, &MainWindow::refreshPorts);
     connect(read_, &QPushButton::clicked, this, &MainWindow::readVoice);
     return bar;
+}
+
+QWidget *MainWindow::buildSelectBar()
+{
+    selectBar_ = new QWidget;
+    auto *layout = new QHBoxLayout(selectBar_);
+    layout->setContentsMargins(0, 0, 0, 0);
+    bank_ = new QComboBox;
+    bank_->setObjectName("bank");
+    number_ = new QSpinBox;
+    number_->setObjectName("number");
+    const auto fitRange = [this](int bank) {
+        if (bank >= 0)
+            number_->setRange(1, device_->banks[static_cast<std::size_t>(bank)].size);
+    };
+    connect(bank_, &QComboBox::currentIndexChanged, this, fitRange);
+    for (const auto &b : device_->banks)
+        bank_->addItem(QString::fromStdString(b.name));
+    auto *bankLabel = new QLabel(tr("&Bank:"));
+    bankLabel->setBuddy(bank_);
+    auto *numberLabel = new QLabel(tr("&Voice:"));
+    numberLabel->setBuddy(number_);
+    auto *load = new QPushButton(tr("&Load from synth"));
+    load->setObjectName("load");
+    load->setToolTip(tr("Selects this voice on the synth and reads it"));
+    connect(load, &QPushButton::clicked, this, &MainWindow::selectVoice);
+    for (QWidget *w :
+         {static_cast<QWidget *>(bankLabel), static_cast<QWidget *>(bank_), static_cast<QWidget *>(numberLabel),
+          static_cast<QWidget *>(number_), static_cast<QWidget *>(load)})
+        layout->addWidget(w);
+    selectBar_->setVisible(!device_->banks.empty());
+    return selectBar_;
 }
 
 // One tab per page and one box per group, in the order of the description.
@@ -193,7 +269,6 @@ QWidget *MainWindow::buildKeyboard()
 
     keyboard_ = new NoteKeyboard;
     keyboard_->setObjectName("keyboard");
-    keyboard_->setEnabled(false); // until a voice has been read
     layout->addWidget(keyboard_);
 
     octave_->setValue(keyboard_->octave());
@@ -240,6 +315,10 @@ void MainWindow::loadSettings(const QSettings &settings)
         if (const int i = box->findText(settings.value(key).toString()); i >= 0)
             box->setCurrentIndex(i);
     channel_->setValue(settings.value("midi/channel", 0).toInt() + 1);
+    if (const int bank = settings.value("voice/bank", 0).toInt(); bank >= 0 && bank < bank_->count())
+        bank_->setCurrentIndex(bank);
+    number_->setValue(settings.value("voice/number", 1).toInt());
+    directory_ = settings.value("files/directory", directory_).toString();
     octave_->setValue(settings.value("keyboard/octave", octave_->value()).toInt());
     keyboardOn_->setChecked(settings.value("keyboard/on", true).toBool());
     restoreGeometry(settings.value("window/geometry").toByteArray());
@@ -250,39 +329,237 @@ void MainWindow::saveSettings(QSettings &settings) const
     settings.setValue("midi/in", in_->currentText());
     settings.setValue("midi/out", out_->currentText());
     settings.setValue("midi/channel", channel_->value() - 1);
+    settings.setValue("voice/bank", bank_->currentIndex());
+    settings.setValue("voice/number", number_->value());
+    settings.setValue("files/directory", directory_);
     settings.setValue("keyboard/octave", octave_->value());
     settings.setValue("keyboard/on", keyboardOn_->isChecked());
     settings.setValue("window/geometry", saveGeometry());
 }
 
-void MainWindow::readVoice()
+void MainWindow::buildMenus()
+{
+    auto *file = menuBar()->addMenu(tr("&File"));
+    open_ = file->addAction(tr("&Open..."), QKeySequence::Open, this, &MainWindow::chooseFileToOpen);
+    save_ = file->addAction(tr("&Save"), QKeySequence::Save, this, &MainWindow::save);
+    saveAs_ = file->addAction(tr("Save &As..."), QKeySequence("Ctrl+Shift+S"), this, &MainWindow::saveAs);
+    file->addSeparator();
+    file->addAction(tr("E&xit"), this, &QWidget::close);
+
+    auto *edit = menuBar()->addMenu(tr("&Edit"));
+    auto *undo = editor_.undoStack().createUndoAction(this);
+    undo->setObjectName("undo");
+    undo->setShortcut(QKeySequence::Undo);
+    auto *redo = editor_.undoStack().createRedoAction(this);
+    redo->setShortcut(QKeySequence::Redo);
+    edit->addActions({undo, redo});
+}
+
+bool MainWindow::checkPorts()
 {
     const auto c = connection();
-    if (c.in.empty() || c.out.empty())
+    if (!c.in.empty() && !c.out.empty())
+        return true;
+    message_->setText(tr("Choose a MIDI input and output first."));
+    return false;
+}
+
+void MainWindow::readVoice()
+{
+    if (!checkPorts())
+        return;
+    setState(true, live_);
+    message_->setText(tr("Reading the voice..."));
+    QMetaObject::invokeMethod(worker_, [w = worker_, c = connection()] { w->readVoice(c); });
+}
+
+void MainWindow::sendVoice()
+{
+    if (!editor_.patch() || !checkPorts())
+        return;
+    setState(true, live_);
+    message_->setText(tr("Sending the voice..."));
+    QMetaObject::invokeMethod(worker_,
+                              [w = worker_, c = connection(), patch = *editor_.patch()] { w->sendVoice(c, patch); });
+}
+
+void MainWindow::selectVoice()
+{
+    // Ask first: this replaces the synth's copy of the voice as well.
+    if (!checkPorts() || !mayDiscardChanges())
+        return;
+    setState(true, live_);
+    message_->setText(tr("Loading the voice..."));
+    QMetaObject::invokeMethod(worker_,
+                              [w = worker_, c = connection(), bank = static_cast<std::size_t>(bank_->currentIndex()),
+                               number = number_->value() - 1] { w->selectVoice(c, bank, number); });
+}
+
+// Takes over a voice that the synth has in its edit buffer.
+void MainWindow::showVoice(const Patch &patch, const QString &message)
+{
+    file_.clear();
+    editor_.load(patch);
+    message_->setText(message + ' ' + tr("Changes are sent to the synth's edit buffer as you make them."));
+    setState(false, true);
+}
+
+void MainWindow::onVoiceRead(const Patch &patch)
+{
+    // Keep the file and undo history if the synth still has the same voice.
+    if (!editor_.patch() || !differences(*editor_.patch(), patch).empty())
     {
-        message_->setText(tr("Choose a MIDI input and output first."));
+        if (!mayDiscardChanges())
+        {
+            message_->setText(tr("The synth has a different voice. Changes here are not sent to it; use Send voice to "
+                                 "replace its voice with this one."));
+            setState(false, false);
+            return;
+        }
+        showVoice(patch, tr("Read the synth's voice."));
         return;
     }
-    setReading(true);
-    message_->setText(tr("Reading the voice..."));
-    QMetaObject::invokeMethod(worker_, [w = worker_, c] { w->readVoice(c); });
+    message_->setText(tr("Changes are sent to the synth's edit buffer as you make them."));
+    setState(false, true);
 }
 
-// Editing is off while reading, and whenever the synth may not match the window.
-void MainWindow::setReading(bool reading)
-{
-    read_->setEnabled(!reading);
-    pages_->setEnabled(!reading);
-    keyboard_->setEnabled(!reading); // also stops held notes
-    menuBar()->setEnabled(!reading);
-}
-
+// The voice stays in the window, so that it can be saved or sent again.
 void MainWindow::showFailure(const QString &message)
 {
-    editor_.undoStack().clear();
-    setReading(false);
-    pages_->setEnabled(false);
-    keyboard_->setEnabled(false);
-    name_->setText(tr("No voice loaded"));
-    message_->setText(message);
+    message_->setText(editor_.patch() ? message + ' ' + tr("Changes are not sent to the synth.") : message);
+    setState(false, false);
+}
+
+void MainWindow::setState(bool busy, bool live)
+{
+    busy_ = busy;
+    live_ = live;
+    const bool voice = editor_.patch().has_value();
+    // Otherwise disabling the focused button moves the focus to some control.
+    if (busy)
+        centralWidget()->setFocus();
+    pages_->setEnabled(voice && !busy);
+    name_->setEnabled(voice && !busy);
+    keyboard_->setEnabled(live && !busy); // also stops held notes
+    send_->setEnabled(voice && !busy);
+    read_->setEnabled(!busy);
+    selectBar_->setEnabled(!busy);
+    save_->setEnabled(voice);
+    saveAs_->setEnabled(voice);
+    menuBar()->setEnabled(!busy);
+    updateTitle();
+}
+
+void MainWindow::updateTitle()
+{
+    QString title = QString::fromStdString(device_->manufacturer + " " + device_->model) + " - synthedit";
+    if (editor_.patch())
+        title = (file_.isEmpty() ? name_->text() : QFileInfo(file_).fileName()) + "[*] - " + title;
+    setWindowTitle(title);
+    setWindowModified(!editor_.undoStack().isClean());
+}
+
+bool MainWindow::mayDiscardChanges()
+{
+    if (!editor_.patch() || editor_.undoStack().isClean())
+        return true;
+    switch (askToSave())
+    {
+    case Answer::Save:
+        return save();
+    case Answer::Discard:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void MainWindow::chooseFileToOpen()
+{
+    const auto path =
+        QFileDialog::getOpenFileName(this, tr("Open voice"), directory_, tr("SysEx files (*.syx);;All files (*)"));
+    if (!path.isEmpty())
+        openFile(path);
+}
+
+bool MainWindow::openFile(const QString &path)
+{
+    std::optional<Patch> patch;
+    try
+    {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            throw std::runtime_error(file.errorString().toStdString());
+        const auto content = file.read(1 << 20); // far more than any voice
+        patch = decodeDumpFromAnyDevice(makeDriver_, {reinterpret_cast<const std::uint8_t *>(content.constData()),
+                                                      static_cast<std::size_t>(content.size())});
+    } catch (const NoDumpError &)
+    {
+        message_->setText(tr("%1 does not contain a single %2 voice. Banks are not supported yet.")
+                              .arg(QFileInfo(path).fileName(), QString::fromStdString(device_->model)));
+        return false;
+    } catch (const std::exception &e)
+    {
+        message_->setText(tr("Cannot open %1: %2").arg(QFileInfo(path).fileName(), QString::fromStdString(e.what())));
+        return false;
+    }
+    if (!mayDiscardChanges())
+        return false;
+    file_ = path;
+    directory_ = QFileInfo(path).absolutePath();
+    editor_.load(*patch);
+    if (live_)
+        sendVoice();
+    else
+    {
+        message_->setText(tr("Opened %1. Use Send voice to hear it on the synth.").arg(QFileInfo(path).fileName()));
+        setState(false, false);
+    }
+    return true;
+}
+
+bool MainWindow::save()
+{
+    return file_.isEmpty() ? saveAs() : saveFile(file_);
+}
+
+bool MainWindow::saveAs()
+{
+    auto suggestion = file_;
+    if (suggestion.isEmpty())
+    {
+        auto name = QString::fromStdString(editor_.patch()->name()).trimmed();
+        name.replace(QRegularExpression(R"([<>:"/\\|?*.])"), "_");
+        suggestion = QDir(directory_).filePath((name.isEmpty() ? tr("voice") : name) + ".syx");
+    }
+    const auto path =
+        QFileDialog::getSaveFileName(this, tr("Save voice"), suggestion, tr("SysEx files (*.syx);;All files (*)"));
+    return !path.isEmpty() && saveFile(path);
+}
+
+bool MainWindow::saveFile(const QString &path)
+{
+    QSaveFile file(path); // leaves an existing file alone unless all goes well
+    bool ok = file.open(QIODevice::WriteOnly);
+    for (const auto &m : makeDriver_(channel_->value() - 1)->encodeEditBuffer(*editor_.patch()))
+        ok = ok && file.write(reinterpret_cast<const char *>(m.data()), static_cast<qint64>(m.size())) ==
+                       static_cast<qint64>(m.size());
+    if (!ok || !file.commit())
+    {
+        message_->setText(tr("Cannot save %1: %2").arg(QFileInfo(path).fileName(), file.errorString()));
+        return false;
+    }
+    file_ = path;
+    directory_ = QFileInfo(path).absolutePath();
+    editor_.undoStack().setClean();
+    message_->setText(tr("Saved %1.").arg(QFileInfo(path).fileName()));
+    updateTitle();
+    return true;
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    if (auto *focus = focusWidget())
+        focus->clearFocus(); // takes over a name or number still being typed
+    event->setAccepted(mayDiscardChanges());
 }

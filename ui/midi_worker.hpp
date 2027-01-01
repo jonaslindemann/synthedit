@@ -6,8 +6,6 @@
 
 #include "midi_ports.hpp"
 
-using DriverFactory = std::function<std::unique_ptr<synth::SynthDriver>(int channel)>;
-
 struct Connection {
     std::string in, out;
     int channel = 0; // 0-15
@@ -18,10 +16,16 @@ struct Connection {
 class MidiWorker : public QObject {
     Q_OBJECT
 public:
-    MidiWorker(DriverFactory makeDriver, synth::MidiBackend backend, synth::Millis timeout);
+    MidiWorker(synth::DriverFactory makeDriver, synth::MidiBackend backend, synth::Millis timeout);
 
     // Opens the ports if the connection changed, then reads the edit buffer.
     void readVoice(const Connection &connection);
+    // Same, but first loads a stored voice into the edit buffer.
+    void selectVoice(const Connection &connection, std::size_t bank, int number);
+    // Same, but sends this voice first and checks that it arrived.
+    void sendVoice(const Connection &connection, const synth::Patch &patch);
+    // Edits; ignored when not connected.
+    void queueVoice(const synth::Patch &patch);
     void sendParameter(const synth::Patch &patch, int index);
     // Plays at once, ahead of queued edits. Ignored when not connected.
     void sendNote(int note, bool on);
@@ -30,10 +34,12 @@ public:
 
 signals:
     void voiceRead(std::shared_ptr<synth::Patch> patch);
+    void voiceSelected(std::shared_ptr<synth::Patch> patch);
+    void voiceSent();
     void failed(const QString &message);
 
 private:
-    DriverFactory makeDriver_;
+    synth::DriverFactory makeDriver_;
     synth::MidiBackend backend_;
     synth::Millis timeout_;
     QTimer timer_;
@@ -45,6 +51,8 @@ private:
     std::unique_ptr<synth::MidiTransport> transport_;
     std::unique_ptr<synth::PacedSender> sender_;
 
+    void connectPorts(const Connection &connection);
+    std::optional<synth::Patch> take(synth::FetchResult result); // reports the failure if empty
     void pump();
     void disconnectPorts();
 };

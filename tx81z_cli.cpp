@@ -14,6 +14,7 @@ constexpr const char *kUsage = R"(Usage:
   tx81z_cli list                        list MIDI ports
   tx81z_cli params                      list parameter ids and ranges
   tx81z_cli get [options]               read the current voice, print its name
+  tx81z_cli select BANK N [options]     load a stored voice, e.g. select A 5, and read it
   tx81z_cli set PARAM VALUE [options]   change one parameter, then read it back
   tx81z_cli send FILE [options]         load a saved voice, then read it back
 
@@ -23,11 +24,11 @@ Options:
   --out P        output port, overrides --port
   --channel N    the TX81Z's basic receive channel, 1-16 (default 1)
   --timeout MS   how long to wait for a dump (default 3000)
-  --all          get: also print every parameter
-  --save FILE    get: write the received SysEx to FILE
+  --all          get, select: also print every parameter
+  --save FILE    get, select: write the received SysEx to FILE
                  send: first save the voice that is about to be replaced
 
-set and send change the edit buffer only; stored voices are not touched.
+set, send and select change the edit buffer only; stored voices are not touched.
 )";
 
 struct UsageError : std::runtime_error {
@@ -153,18 +154,15 @@ int listParameters(const DeviceDescription &device)
     return 0;
 }
 
-// The file may have been saved from a synth on another channel, so decode it with
-// the channel it was recorded on.
 Patch loadVoice(const std::shared_ptr<const DeviceDescription> &device, const std::string &path)
 {
     std::ifstream file(path, std::ios::binary);
     if (!file)
         throw std::runtime_error("cannot open " + path);
     const Bytes data{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-    const int channel = data.size() > 2 ? data[2] & 0x0F : 0;
     try
     {
-        return decodeDump(Yamaha4OpDriver(device, channel), data);
+        return decodeDumpFromAnyDevice([&](int id) { return std::make_unique<Yamaha4OpDriver>(device, id); }, data);
     } catch (const std::runtime_error &e)
     {
         throw std::runtime_error(path + ": " + e.what());
@@ -204,14 +202,16 @@ try
 {
     const auto o = parseOptions(argc, argv);
     const std::string command = o.args.empty() ? "" : o.args[0];
-    const std::map<std::string, std::size_t> commands{{"list", 1}, {"params", 1}, {"get", 1}, {"set", 3}, {"send", 2}};
+    const std::map<std::string, std::size_t> commands{{"list", 1}, {"params", 1}, {"get", 1},
+                                                      {"set", 3},  {"send", 2},   {"select", 3}};
     const auto known = commands.find(command);
     if (known == commands.end() || o.args.size() != known->second)
         throw UsageError(command.empty() ? "no command given" : "bad command or arguments");
-    if (o.all && command != "get")
-        throw UsageError("--all only works with get");
-    if (!o.save.empty() && command != "get" && command != "send")
-        throw UsageError("--save only works with get and send");
+    const bool reads = command == "get" || command == "select";
+    if (o.all && !reads)
+        throw UsageError("--all only works with get and select");
+    if (!o.save.empty() && !reads && command != "send")
+        throw UsageError("--save only works with get, select and send");
     if (command == "list")
         return listPorts();
 
@@ -235,6 +235,16 @@ try
             throw UsageError("unknown parameter: " + o.args[1] + " (see tx81z_cli params)");
         value = parseDisplayValue(*param, o.args[2]);
     }
+    std::size_t bank = 0;
+    int number = 0;
+    if (command == "select")
+    {
+        while (bank < device->banks.size() && lower(device->banks[bank].id) != lower(o.args[1]))
+            ++bank;
+        if (bank == device->banks.size())
+            throw UsageError("unknown bank: " + o.args[1]);
+        number = parseInt("voice number", o.args[2], 1, device->banks[bank].size) - 1;
+    }
     std::optional<Patch> loaded;
     if (command == "send")
         loaded = loadVoice(device, o.args[1]);
@@ -249,7 +259,8 @@ try
     PacedSender sender(transport, device->messageGap);
     const Millis timeout(o.timeoutMs);
 
-    const auto before = fetchEditBuffer(driver, sender, inbox, timeout);
+    const auto before = command == "select" ? selectVoice(driver, sender, inbox, bank, number, timeout)
+                                            : fetchEditBuffer(driver, sender, inbox, timeout);
     if (!before.patch)
     {
         explainFailure(before, o);
@@ -262,7 +273,7 @@ try
             std::cout << "  " << p.id << " = " << p.display(before.patch->get(p)) << "\n";
     if (!o.save.empty())
         saveDump(before.dump, o.save);
-    if (command == "get")
+    if (reads)
         return 0;
 
     auto wanted = *before.patch;

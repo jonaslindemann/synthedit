@@ -9,6 +9,13 @@
     { "id": "vced", "size": 93 },
     { "id": "aced", "size": 23 }
   ],
+  "banks": [
+    { "id": "I", "name": "I (internal)", "size": 32 },
+    { "id": "A", "name": "A (preset)",   "size": 32 },
+    { "id": "B", "name": "B (preset)",   "size": 32 },
+    { "id": "C", "name": "C (preset)",   "size": 32 },
+    { "id": "D", "name": "D (preset)",   "size": 32 }
+  ],
   "patchName": { "block": "vced", "offset": 77, "length": 10 },
 
   "templates": [

@@ -61,6 +61,13 @@ struct BlockDef {
     std::size_t size = 0;
 };
 
+// A bank of voices stored in the synth, in the order of its memory numbers.
+struct BankDef {
+    std::string id;   // as on the synth's display, e.g. "A"
+    std::string name; // UI label
+    int size = 0;
+};
+
 struct NameField {
     std::string block;
     std::size_t offset = 0;
@@ -73,6 +80,7 @@ public:
     Millis messageGap{0}; // default pause after each SysEx message
     NameField patchName;
     std::vector<BlockDef> blocks;
+    std::vector<BankDef> banks; // empty: voices cannot be selected
     std::vector<ParameterDef> parameters;
 
     const ParameterDef &parameter(const std::string &pid) const
@@ -90,6 +98,8 @@ public:
         d.messageGap = Millis(j.value("messageGapMs", 0));
         for (const auto &b : j.at("blocks"))
             d.blocks.push_back({b.at("id"), b.at("size")});
+        for (const auto &b : j.value("banks", nlohmann::json::array()))
+            d.banks.push_back({b.at("id"), b.at("name"), b.at("size")});
         const auto &n = j.at("patchName");
         d.patchName = {n.at("block"), n.at("offset"), n.at("length")};
 
@@ -272,6 +282,31 @@ public:
     virtual Result feed(std::span<const std::uint8_t> sysex) = 0;
 };
 
+// Makes the synth load one of its stored voices into the edit buffer. A
+// conversation, because the driver may first have to look at settings.
+class VoiceSelector {
+public:
+    struct Message {
+        Bytes data;
+        Millis pause{0}; // wait this much longer than usual afterwards
+    };
+    struct Step {
+        bool consumed = false;     // false: message was not for this selector
+        std::vector<Message> send; // next messages
+        bool done = false;         // finished once these are sent
+        std::string error;         // gave up; the caller then sends cancel()
+    };
+    virtual ~VoiceSelector() = default;
+    virtual std::vector<Message> start() = 0;
+    virtual Step feed(std::span<const std::uint8_t> sysex) = 0;
+    // Puts back whatever was changed temporarily, after an error or timeout.
+    virtual std::vector<Message> cancel() = 0;
+    // What the user should check on the synth if cancel() might not get through.
+    virtual std::string cancelHint() const = 0;
+    // Given the edit buffer read afterwards: did the synth load a voice at all?
+    virtual bool succeeded(const Patch &) const = 0;
+};
+
 class SynthDriver {
 public:
     virtual ~SynthDriver() = default;
@@ -280,6 +315,8 @@ public:
     virtual std::unique_ptr<DumpReceiver> makeReceiver() const = 0;
     virtual std::vector<Bytes> encodeEditBuffer(const Patch &) const = 0;
     virtual Bytes encodeParameterChange(const Patch &, const ParameterDef &) const = 0;
+    // current: the edit buffer, which the selected voice will replace.
+    virtual std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, std::size_t bank, int number) const = 0;
 };
 
 // Maps the JSON "driver" key to a C++ protocol implementation.
@@ -323,7 +360,8 @@ public:
     PacedSender(MidiTransport &t, Millis gap) : transport_(t), gap_(gap)
     {}
 
-    void enqueue(Bytes message, std::string coalesceKey = {})
+    // pause: extra time after this message, for slow operations.
+    void enqueue(Bytes message, std::string coalesceKey = {}, Millis pause = Millis(0))
     {
         // Only replace within the trailing run of edits: never move an edit
         // across a dump or request queued in between.
@@ -334,7 +372,7 @@ public:
                     it->data = std::move(message);
                     return;
                 }
-        queue_.push_back({std::move(message), std::move(coalesceKey)});
+        queue_.push_back({std::move(message), std::move(coalesceKey), pause});
     }
 
     // Sends at most one message. Returns true if something was sent.
@@ -343,10 +381,11 @@ public:
         if (queue_.empty() || now < nextSend_)
             return false;
         const Bytes m = std::move(queue_.front().data);
+        const auto pause = queue_.front().pause;
         queue_.pop_front();
         transport_.send(m);
         // 31250 baud, 10 bits per byte = 320 us per byte.
-        nextSend_ = now + std::chrono::microseconds(320 * m.size()) + gap_;
+        nextSend_ = now + std::chrono::microseconds(320 * m.size()) + gap_ + pause;
         return true;
     }
 
@@ -359,6 +398,7 @@ private:
     struct Item {
         Bytes data;
         std::string key;
+        Millis pause;
     };
     MidiTransport &transport_;
     Millis gap_;

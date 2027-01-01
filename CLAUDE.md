@@ -8,12 +8,13 @@ All are connected through WIDI Bluetooth MIDI adapters.
 
 - Done: Qt-free core, TX81Z edit-buffer driver, TX81Z description (96 parameters),
   simulated round-trip test (passes; clean with -Wall -Wextra, ASan and UBSan),
-  Windows command-line tool with libremidi port code, first Qt UI (reads the edit
-  buffer, live edits, undo, note keyboard; confirmed on the real TX81Z).
-- Works on a real TX81Z over WIDI (2027-01-01, channel 1), all verified by
-  read-back: reading the edit buffer, changing one VCED (op1.level) and one ACED
-  (op1.waveform) parameter, and sending a whole voice.
-- Missing: UI for voice names and .syx files, SQLite librarian, TX81Z banks (VMEM) and
+  Windows command-line tool with libremidi port code, Qt UI (live edits, undo, note
+  keyboard, voice names, .syx files, loading stored voices).
+- Works on a real TX81Z over WIDI (2027-01-01, channel 1), all of the UI and, verified
+  by read-back: reading the edit buffer, selecting stored voices from every bank
+  (names match the manual, settings restored), changing one VCED (op1.level) and one
+  ACED (op1.waveform) parameter, and sending a whole voice.
+- Missing: SQLite librarian, TX81Z banks (VMEM) and
   performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
@@ -50,7 +51,7 @@ fixes buffer handling when a WinMM input port is closed.
   (Renoise layout, by scan code, through an application event filter) or the mouse;
   notes bypass PacedSender so that they are not late. Nothing in it is specific to the TX81Z except `main.cpp`.
 - `fake_tx81z.hpp`: simulated synth for the tests
-- `tx81z_cli.cpp`: command-line tool (list, params, get, set, send); Windows only
+- `tx81z_cli.cpp`: command-line tool (list, params, get, select, set, send); Windows only
 - `test_tx81z.cpp`, `test_midi_session.cpp`, `ui/test_ui.cpp`: hardware-free tests
 
 ## Design decisions
@@ -67,6 +68,13 @@ fixes buffer handling when a WinMM input port is closed.
   reassembly keeps active-sensing bytes that arrive inside a split message.
 - Librarian: SQLite, no synth-specific code.
 
+- The UI is "live" while the synth is known to hold the window's voice; only then
+  are edits sent. A failure ends that but keeps the voice in the window.
+- Selecting a stored voice: see Selector in `yamaha4op_driver.hpp`. It reads the
+  synth's settings first, changes them only if needed and always puts them back.
+- Renaming sends the whole voice, which is confirmed on hardware; name bytes as
+  parameter changes are not.
+
 ## TX81Z protocol facts
 
 Checked against Edisyn's source and, where legible, the Yamaha manual:
@@ -79,6 +87,15 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 - Operator 1 has no EG shift (excluded in the JSON).
 - Edisyn notes manual errors: the PCED group is 10 hex, and the VMEM header size
   byte is 20 hex, not 10.
+- Voices are selected by program change, which goes through a user-editable table
+  (request/bulk tag `LM  8976S1`, 128 x 2 bytes, 0-159 = I01-D32) and is ignored if
+  "P. Change" (system setup `LM  8976S0`, byte 3: 0 off, 1 common, 2 individual) is
+  off. The real synth here has it off, a non-factory table and
+  random-looking voices in bank I, so expect out-of-range values from it.
+- System setting: `F0 43 1n 10 7B pp dd F7`; table entry: `F0 43 1n 10 7F kk hh ll F7`.
+  Both lead to utility mode, where program changes are ignored; the remote PLAY
+  switch (`F0 43 1n 13 44 7F F7`, then 00) leads back. In play mode it toggles to
+  performances.
 - The 50 ms message gap is a starting guess.
 
 ## Unverified, check the MIDI implementation charts first
@@ -95,5 +112,5 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-Add voice names and opening/saving .syx files to the UI, then the librarian. The
-TX81Z is connected through the WIDI Uhost.
+The librarian: TX81Z banks (VMEM) and a SQLite store. The TX81Z is connected
+through the WIDI Uhost.

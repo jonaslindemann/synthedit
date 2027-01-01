@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <string_view>
 
 #include "synthcore.hpp"
@@ -48,6 +49,16 @@ public:
     std::unique_ptr<DumpReceiver> makeReceiver() const override
     {
         return std::make_unique<Receiver>(device_, channel_);
+    }
+
+    std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, std::size_t bank, int number) const override
+    {
+        int memory = number;
+        for (std::size_t i = 0; i < bank; ++i)
+            memory += device_->banks.at(i).size;
+        if (number < 0 || number >= device_->banks.at(bank).size)
+            throw std::out_of_range("voice number");
+        return std::make_unique<Selector>(current, channel_, memory);
     }
 
 private:
@@ -133,6 +144,190 @@ private:
         Patch patch_;
         std::uint8_t channel_;
         bool haveVced_ = false, haveAced_ = false;
+    };
+
+    // A program change selects a voice only if the synth's "P. Change" setting is
+    // not off, and then through the user's program change table, which need not
+    // be the factory one. So read both. If they do not lead to the voice, borrow
+    // the setting and table entry 128, check that the synth took them, and put
+    // them back after the program change.
+    //
+    // A program change is ignored in edit and utility mode. A VCED change always
+    // leads to SINGLE edit mode, a setting or table change to utility mode, and
+    // from both the PLAY button leads to SINGLE play mode. PLAY in play mode would
+    // toggle to performances, so it is only pressed after such a change.
+    class Selector final : public VoiceSelector {
+    public:
+        Selector(const Patch &current, std::uint8_t ch, int memory) : marked_(current), channel_(ch), memory_(memory)
+        {}
+
+        std::vector<Message> start() override
+        {
+            // Besides changing the mode, this marks the edit buffer: if the mark
+            // is still there at the end, no voice was loaded.
+            auto vced = marked_.block("vced");
+            vced[kPolyMono] ^= 1;
+            marked_.setBlock("vced", vced);
+            return {change({0x12, kPolyMono, vced[kPolyMono]}), request(kSystemTag)};
+        }
+
+        Step feed(std::span<const std::uint8_t> m) override
+        {
+            Step step;
+            if (m.size() < 18 || m[0] != 0xF0 || m[1] != 0x43 || m[2] != channel_ || m[3] != 0x7E)
+                return step;
+            const auto is = [&](std::string_view tag) { return std::equal(tag.begin(), tag.end(), m.begin() + 6); };
+            const bool system = is(kSystemTag);
+            if (!system && !is(kTableTag))
+                return step;
+            step.consumed = true;
+            const auto data = m.subspan(16, m.size() - 18);
+            if (checksum(m.subspan(6, m.size() - 8)) != m[m.size() - 2] || data.size() != (system ? 27u : 256u))
+            {
+                step.error = "the synth's settings were not received correctly";
+                return step;
+            }
+            if (system)
+            {
+                mode_ = data[kProgramChange];
+                step.send = {request(kTableTag)};
+                return step;
+            }
+            for (int i = 0; i < 128; ++i)
+                table_[static_cast<std::size_t>(i)] =
+                    (data[static_cast<std::size_t>(2 * i)] << 7) | data[static_cast<std::size_t>(2 * i + 1)];
+            advance(step);
+            return step;
+        }
+
+        std::vector<Message> cancel() override
+        {
+            return borrowed_ ? restore() : std::vector<Message>{};
+        }
+
+        std::string cancelHint() const override
+        {
+            static constexpr const char *kModes[] = {"off", "com", "ind"};
+            static constexpr const char *kBanks[] = {"I", "A", "B", "C", "D", "PF"};
+            if (!borrowed_)
+                return {};
+            const int number = oldEntry_ % 32 + 1;
+            return std::string("On the synth, check that P. Change is ") + (oldMode_ < 3 ? kModes[oldMode_] : "off") +
+                   " and that PGM 128 in the program change table is " +
+                   (oldEntry_ < 192 ? kBanks[oldEntry_ / 32] : "?") + (number < 10 ? "0" : "") +
+                   std::to_string(number) + ".";
+        }
+
+        bool succeeded(const Patch &p) const override
+        {
+            return p.block("vced") != marked_.block("vced") || p.block("aced") != marked_.block("aced");
+        }
+
+    private:
+        static constexpr std::string_view kSystemTag = "LM  8976S0", kTableTag = "LM  8976S1";
+        static constexpr std::uint8_t kPolyMono = 63;     // VCED
+        static constexpr std::uint8_t kProgramChange = 3; // system: 0 off, 1 common, 2 individual
+        static constexpr int kBorrowedEntry = 127;
+
+        Patch marked_;
+        std::uint8_t channel_;
+        int memory_; // 0-159: I01-D32
+        enum class State {
+            Reading,
+            Borrowing,
+            Restoring
+        } state_ = State::Reading;
+        int mode_ = 0;
+        std::array<int, 128> table_{};
+        bool borrowed_ = false;
+        int oldMode_ = 0, oldEntry_ = 0;
+
+        // Called when setting and table have been read.
+        void advance(Step &step)
+        {
+            switch (state_)
+            {
+            case State::Reading: {
+                const auto entry = std::find(table_.begin(), table_.end(), memory_);
+                if (mode_ == 1 && entry != table_.end())
+                {
+                    step.send = play();
+                    step.send.push_back(programChange(static_cast<int>(entry - table_.begin())));
+                    step.done = true;
+                    return;
+                }
+                oldMode_ = mode_;
+                oldEntry_ = table_[kBorrowedEntry];
+                borrowed_ = true;
+                step.send = write(1, memory_);
+                state_ = State::Borrowing;
+                break;
+            }
+            case State::Borrowing:
+                if (mode_ != 1 || table_[kBorrowedEntry] != memory_)
+                {
+                    step.error = "the synth did not accept the settings needed to select a voice";
+                    return;
+                }
+                step.send = {programChange(kBorrowedEntry)};
+                for (auto &m : restore())
+                    step.send.push_back(std::move(m));
+                state_ = State::Restoring;
+                break;
+            case State::Restoring:
+                if (mode_ != oldMode_ || table_[kBorrowedEntry] != oldEntry_)
+                    step.error = "the synth's settings could not be put back";
+                else
+                {
+                    borrowed_ = false;
+                    step.done = true;
+                }
+                return;
+            }
+            step.send.push_back(request(kSystemTag)); // read both again
+        }
+
+        Message change(std::initializer_list<std::uint8_t> body) const
+        {
+            Bytes m{0xF0, 0x43, static_cast<std::uint8_t>(0x10 | channel_)};
+            m.insert(m.end(), body);
+            m.push_back(0xF7);
+            return {std::move(m)};
+        }
+
+        Message request(std::string_view tag) const
+        {
+            Bytes m{0xF0, 0x43, static_cast<std::uint8_t>(0x20 | channel_), 0x7E};
+            m.insert(m.end(), tag.begin(), tag.end());
+            m.push_back(0xF7);
+            return {std::move(m)};
+        }
+
+        // The synth needs over 50 ms to load a voice.
+        Message programChange(int program) const
+        {
+            return {{static_cast<std::uint8_t>(0xC0 | channel_), static_cast<std::uint8_t>(program)}, Millis(100)};
+        }
+
+        std::vector<Message> play() const // press and release
+        {
+            return {change({0x13, 68, 0x7F}), change({0x13, 68, 0})};
+        }
+
+        std::vector<Message> write(int mode, int entry) const
+        {
+            std::vector<Message> out{change({0x10, 0x7B, kProgramChange, static_cast<std::uint8_t>(mode)}),
+                                     change({0x10, 0x7F, kBorrowedEntry, static_cast<std::uint8_t>(entry >> 7),
+                                             static_cast<std::uint8_t>(entry & 0x7F)})};
+            for (auto &m : play())
+                out.push_back(std::move(m));
+            return out;
+        }
+
+        std::vector<Message> restore() const
+        {
+            return write(oldMode_, oldEntry_);
+        }
     };
 };
 

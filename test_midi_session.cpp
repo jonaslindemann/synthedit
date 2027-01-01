@@ -81,6 +81,56 @@ int main(int argc, char **argv)
     const auto sent = fetchEditBuffer(driver, sender, inbox, Millis(2000));
     CHECK(sent.patch && sent.patch->name() == "LatelyTest" && differences(loaded, *sent.patch).empty());
 
+    // Select stored voices: by plain program change, and through a borrowed table
+    // entry for bank D or if the user's settings do not lead there.
+    using Mode = FakeTx81z::Mode;
+    const auto select = [&](std::size_t bank, int number) {
+        return selectVoice(driver, sender, inbox, bank, number, Millis(120));
+    };
+    for (const auto mode : {Mode::Play, Mode::Performance, Mode::Edit, Mode::Utility})
+    {
+        synth.mode = mode;
+        const auto r = select(1, 4);
+        CHECK(r.patch && r.patch->name() == "A5" && synth.mode == Mode::Play);
+    }
+    const auto factoryTable = synth.table;
+    auto picked = select(4, 31);
+    CHECK(picked.patch && picked.patch->name() == "D32" && synth.mode == Mode::Play);
+    CHECK(synth.table == factoryTable && synth.system[3] == 1);
+    for (const auto programChange : std::initializer_list<std::uint8_t>{0, 1, 2})
+    {
+        synth.system[3] = programChange;
+        synth.table.fill(0);
+        synth.table[127] = 143;
+        const auto userTable = synth.table;
+        picked = select(0, 6);
+        CHECK(picked.patch && picked.patch->name() == "I7" && synth.mode == Mode::Play);
+        CHECK(synth.table == userTable && synth.system[3] == programChange);
+    }
+
+    // When it fails, the edit buffer and the settings are as before.
+    const auto unchanged = [&, table = synth.table, was = synth.patch] {
+        return synth.table == table && synth.system[3] == 2 && differences(synth.patch, was).empty();
+    };
+    synth.tableLocked = true;
+    picked = select(1, 0);
+    CHECK(!picked.patch && picked.error.find("did not accept") != std::string::npos && unchanged());
+    CHECK(picked.error.find("P. Change is ind") != std::string::npos);
+    CHECK(picked.error.find("D16") != std::string::npos);
+    synth.tableLocked = false;
+    synth.ignoresProgramChanges = true;
+    picked = select(1, 0);
+    CHECK(!picked.patch && picked.error == "the synth did not load the voice" && unchanged());
+    synth.ignoresProgramChanges = false;
+    for (int answers = 0; answers < 8; ++answers) // it stops answering at any point
+    {
+        synth.answersLeft = answers;
+        picked = select(1, 0);
+        CHECK(!picked.patch && synth.table[127] == 143 && synth.system[3] == 2);
+        CHECK(answers == 7 || unchanged());
+        synth.answersLeft = 1000;
+    }
+
     // Damaged, incomplete, wrong-channel and empty files are refused.
     using Error = std::runtime_error;
     auto bad = file;
@@ -89,6 +139,12 @@ int main(int argc, char **argv)
     CHECK(throws<Error>([&] { decodeDump(driver, std::span(file).first(41)); }));
     CHECK(throws<Error>([&] { decodeDump(Yamaha4OpDriver(device, 3), file); }));
     CHECK(throws<Error>([&] { decodeDump(driver, Bytes{}); }));
+
+    // ... unless any channel will do.
+    const DriverFactory anyDriver = [&](int id) { return std::make_unique<Yamaha4OpDriver>(device, id); };
+    CHECK(differences(decodeDumpFromAnyDevice(anyDriver, file), loaded).empty());
+    CHECK(throws<Error>([&] { decodeDumpFromAnyDevice(anyDriver, bad); }));
+    CHECK(throws<NoDumpError>([&] { decodeDumpFromAnyDevice(anyDriver, std::span(file).first(41)); }));
 
     // Failures are told apart.
     synth.corrupt = true;

@@ -35,6 +35,30 @@ private:
     int index_, before_, after_, gesture_;
 };
 
+class PatchEditor::SetName final : public QUndoCommand {
+public:
+    SetName(PatchEditor &editor, const std::string &name) : editor_(editor), before_(*editor.patch_), after_(before_)
+    {
+        after_.setName(name);
+        setText(tr("Voice Name"));
+    }
+    // Whole patches, so that undo brings back the exact bytes.
+    void undo() override
+    {
+        editor_.patch_ = before_;
+        emit editor_.nameChanged();
+    }
+    void redo() override
+    {
+        editor_.patch_ = after_;
+        emit editor_.nameChanged();
+    }
+
+private:
+    PatchEditor &editor_;
+    synth::Patch before_, after_;
+};
+
 PatchEditor::PatchEditor(QObject *parent) : QObject(parent)
 {}
 
@@ -52,6 +76,16 @@ void PatchEditor::setValue(int index, int raw, int gesture)
     const int before = patch_->get(patch_->device().parameters.at(static_cast<std::size_t>(index)));
     if (raw != before)
         undo_.push(new SetValue(*this, index, before, raw, gesture));
+}
+
+void PatchEditor::setName(const std::string &name)
+{
+    if (!patch_)
+        return;
+    auto renamed = *patch_;
+    renamed.setName(name);
+    if (renamed.name() != patch_->name())
+        undo_.push(new SetName(*this, name));
 }
 
 void PatchEditor::apply(int index, int raw)
