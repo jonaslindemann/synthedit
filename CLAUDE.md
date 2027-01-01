@@ -9,7 +9,10 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Done: Qt-free core, TX81Z edit-buffer driver, TX81Z description (96 parameters),
   simulated round-trip test (passes; clean with -Wall -Wextra, ASan and UBSan),
   Windows command-line tool with libremidi port code.
-- NOT yet tested against a real TX81Z or over WIDI.
+- Works on a real TX81Z over WIDI (2027-01-01, channel 1): reading the edit buffer
+  and changing one VCED (op1.level) and one ACED (op1.waveform) parameter, both
+  verified by read-back.
+- NOT yet tested on hardware: sending a whole voice (encodeEditBuffer).
 - Missing: Qt UI, SQLite librarian, TX81Z banks (VMEM) and
   performances (PCED/PMEM), JV and Proteus drivers.
 
@@ -50,7 +53,8 @@ MSVC 14.52.
 
 Checked against Edisyn's source and, where legible, the Yamaha manual:
 
-- Operator order in VCED and ACED is 4, 2, 3, 1. The manual scan is ambiguous.
+- Operator order in VCED and ACED is 4, 2, 3, 1. Confirmed against the front panel
+  of a real TX81Z (the manual scan is ambiguous).
 - Request `F0 43 2n 7E "LM  8976AE" F7`. Expected reply: ACED, then VCED.
 - When sending, ACED goes first: VCED received alone initialises ACED.
 - Parameter change `F0 43 1n gg pp dd F7`, gg = 12 (VCED) or 13 (ACED).
@@ -73,14 +77,7 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-Run `tx81z_cli` against the real TX81Z on Windows, over a cable first, then over
-WIDI, and compare the dumps before writing any UI. Dumps need MIDI In and Out
-both connected. For the same voice:
-
-    tx81z_cli list
-    tx81z_cli get --port UMC1820 --all --save cable.syx
-    tx81z_cli get --port WIDI --save widi.syx
-    fc /b cable.syx widi.syx
-    tx81z_cli set op1.level 80 --port WIDI
-
-`set` changes the edit buffer only, then reads it back to verify the change.
+Reading and single-parameter edits are confirmed on the TX81Z, so UI work can
+start. Before the librarian relies on it, test sending a whole voice: read the
+edit buffer, send it back and compare. The TX81Z is connected through the WIDI
+Uhost, not the UMC1820.
