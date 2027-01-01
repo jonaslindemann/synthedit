@@ -155,7 +155,8 @@ private slots:
             synth->patch.set("op1.waveform", 4);
             synth->patch.set("algorithm", 4);
             if (QString(QTest::currentTestFunction()) == "initializesBank" ||
-                QString(QTest::currentTestFunction()) == "collectsChangesInBank")
+                QString(QTest::currentTestFunction()) == "collectsChangesInBank" ||
+                QString(QTest::currentTestFunction()) == "writesBankFile")
             {
                 Patch first(d), second(d);
                 first.setName("INIT VOICE");
@@ -539,7 +540,7 @@ private slots:
         auto *readBank = find<QPushButton>("readBank");
         QString question;
         answer_ = MainWindow::Answer::Cancel;
-        window_->askToInitialize = [&](const QString &q) {
+        window_->askToReplaceBank = [&](const QString &q, const QString &) {
             question = q;
             ++asked_;
             return answer_;
@@ -742,7 +743,6 @@ private slots:
         level = control<QSpinBox>("op1.level");
         QCOMPARE(level->value(), 38);
         level->setValue(40);
-        QVERIFY(!find<QPushButton>("writeBank")->isEnabled());
         answer = MainWindow::Answer::Cancel;
         QVERIFY(!window_->close());
         QVERIFY(!couldWrite);
@@ -751,6 +751,105 @@ private slots:
         QVERIFY(window_->close());
         QCOMPARE(askedBank, 5);
         QCOMPARE(asked_, 0);
+    }
+
+    void writesBankFile()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("new.syx"), backup = dir.filePath("old.syx");
+        std::vector<Patch> voices;
+        for (int i = 0; i < 32; ++i)
+        {
+            voices.emplace_back(device_);
+            voices.back().setName("NEW " + std::to_string(i + 1));
+            for (const auto *id : {"op1.release", "op2.release", "op3.release", "op4.release"})
+                voices.back().set(id, 15);
+        }
+        voices[9] = Patch(device_); // invalid release rates
+        const auto save = [&](const QString &name, const Bytes &m) {
+            QFile file(name);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(reinterpret_cast<const char *>(m.data()), static_cast<qint64>(m.size()));
+        };
+        save(path, FakeTx81z::packBank(voices, 8)); // another channel
+
+        QString question, saveAs;
+        auto answer = MainWindow::Answer::Cancel;
+        int askedReplace = 0;
+        window_->askToReplaceBank = [&](const QString &q, const QString &) {
+            ++askedReplace;
+            question = q;
+            return answer;
+        };
+        window_->askForBankFile = [&](const QString &) { return saveAs; };
+        auto *list = find<QListWidget>("bankVoices");
+        auto *write = find<QPushButton>("writeBank");
+        const auto press = [&](const char *button) {
+            QVERIFY(find<QPushButton>(button)->isEnabled());
+            find<QPushButton>(button)->click();
+            QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 9000);
+        };
+        const auto onSynth = [&] { // the name of its voice 7
+            press("readBank");
+            return list->item(6)->text();
+        };
+
+        // Only with the right number of voices.
+        Bytes two;
+        for (int i = 0; i < 2; ++i)
+            for (const auto &m : Yamaha4OpDriver(device_, 2).encodeEditBuffer(voices[0]))
+                two.insert(two.end(), m.begin(), m.end());
+        save(dir.filePath("two.syx"), two);
+        QVERIFY(window_->openFile(dir.filePath("two.syx")));
+        QVERIFY(!write->isEnabled());
+
+        // Cancelled, also when it comes to the backup.
+        read();
+        QVERIFY(window_->openFile(path));
+        press("writeBank");
+        QVERIFY(question.contains("new.syx") && question.contains("damaged: 1"));
+        QVERIFY(message().startsWith("Nothing was written"));
+        QVERIFY(find<NoteKeyboard>("keyboard")->isEnabled());
+        answer = MainWindow::Answer::Save;
+        press("writeBank");
+        QVERIFY(message().startsWith("Nothing was written"));
+        saveAs = dir.filePath("no/such/folder.syx");
+        press("writeBank");
+        QVERIFY(message().startsWith("Cannot save"));
+        QCOMPARE(list->item(6)->text(), "07  NEW 7");
+        QCOMPARE(onSynth(), "I07  SECOND");
+
+        // With a backup, and a voice changed before writing.
+        QVERIFY(window_->openFile(path));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
+        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
+        rename("EDITED");
+        saveAs = backup;
+        press("writeBank");
+        QCOMPARE(askedReplace, 4);
+        QVERIFY(message().startsWith("The voices from new.syx are now stored"));
+        QCOMPARE(list->item(1)->text(), "I02  EDITED"); // now it is the synth's bank
+        QCOMPARE(list->currentRow(), 1);
+        QVERIFY(!write->isEnabled() && !window_->isWindowModified());
+        QCOMPARE(onSynth(), "I07  NEW 7");
+        QCOMPARE(list->item(1)->text(), "I02  EDITED");
+
+        // The backup can be written back.
+        QVERIFY(window_->openFile(backup));
+        QCOMPARE(list->item(6)->text(), "07  SECOND");
+        answer = MainWindow::Answer::Discard;
+        press("writeBank");
+        QCOMPARE(onSynth(), "I07  SECOND");
+
+        // Without an answer nothing is asked or written.
+        QVERIFY(window_->openFile(path));
+        choose("Silent");
+        press("writeBank");
+        QVERIFY(message().contains("No answer"));
+        QCOMPARE(askedReplace, 5);
+        QCOMPARE(list->item(6)->text(), "07  NEW 7");
+        choose("Synth"); // reading must not be taken for replacing
+        QCOMPARE(onSynth(), "I07  SECOND");
     }
 
     void playsComputerKeyboard()

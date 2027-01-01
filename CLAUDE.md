@@ -24,7 +24,9 @@ All are connected through WIDI Bluetooth MIDI adapters.
   simulated synth.
 - Editing voices in the bank list and storing them ("Write bank to synth") works on the
   real TX81Z.
-- Missing: SQLite librarian, writing a bank file to the synth, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
+- Writing a bank file to the synth works on the real TX81Z from the UI; `tx81z_cli write`
+  uses the same code but has not been run on it.
+- Missing: SQLite librarian, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
 
@@ -62,7 +64,8 @@ depend only on `core`.
   - `tx81z.json`: parameters and banks; operators use a template with instances
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
   (input) and WinMM directly (output)
-- `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, set, send);
+- `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, write, set,
+  send);
   Windows only
 - `src/ui/`: Qt UI. MainWindow builds the controls from the description (`page` =
   tab, `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does
@@ -100,6 +103,8 @@ depend only on `core`.
 - Writing a bank overwrites stored voices: ask first, offer a backup, read back. The UI
   only overwrites a bank it has shown, on the connection it came from. Memory Protect
   (system setup byte 8) is never changed for the user.
+- Writing a bank file first reads the synth's bank, to offer a backup and to detect
+  changes until it is overwritten. The list then becomes the synth's bank.
 - Renaming sends the whole voice, which is confirmed on hardware; name bytes as
   parameter changes are not.
 

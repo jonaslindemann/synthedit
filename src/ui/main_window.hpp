@@ -43,7 +43,10 @@ public:
     // Asked when unsaved changes would be lost. Replaceable for tests.
     std::function<Answer()> askToSave;
     // Asked before all voices of the bank are replaced. Save: save the old bank first.
-    std::function<Answer(const QString &question)> askToInitialize;
+    // action: what the button for going ahead says.
+    std::function<Answer(const QString &question, const QString &action)> askToReplaceBank;
+    // Returns where to save a bank, or nothing.
+    std::function<QString(const QString &suggestion)> askForBankFile;
     // Asked when changes to the bank would be lost.
     std::function<Answer(bool canWrite)> askToKeepBank;
     // Returns the row in the bank where the voice should go, or -1.
@@ -85,6 +88,10 @@ private:
     std::size_t bankIndex_ = 0; // these two: where it came from, if from the synth
     Connection bankConnection_;
     Connection reading_; // becomes bankConnection_ if the bank arrives
+    // The synth's bank being replaced with a bank file, while it is read first.
+    std::optional<std::size_t> replacing_;
+    std::size_t writeIndex_ = 0; // these two: where a bank is being written
+    Connection writeConnection_;
     QPushButton *initBank_, *writeBank_, *storeVoice_, *revertVoice_;
     QMenu *viewMenu_;
     QAction *open_, *save_, *saveAs_;
@@ -123,10 +130,17 @@ private:
     void revertVoice();
     bool bankAtRisk() const;
     bool mayDiscardBank(std::function<void()> afterWrite);
-    bool startWriting(const std::vector<synth::Patch> &voices, const QString &message, const QString &doneMessage);
+    std::optional<std::size_t> placeForBankFile() const;
+    void writeBankToSynth();
+    void readBankToReplace(std::size_t bank);
+    void replaceBank(const std::vector<synth::Patch> &old, const QByteArray &oldDump, bool live);
+    bool writeChecked(const std::vector<synth::Patch> &voices, const QString &message, const QString &doneMessage);
+    void startWriting(std::size_t bank, const Connection &connection, const std::vector<synth::Patch> &expected,
+                      const std::vector<synth::Patch> &voices, const QString &message, const QString &doneMessage);
     bool writeChanges();
     void continueAfterWrite();
-    bool saveBankAs(bool asStored = false);
+    QString chooseBankFile(QString name);
+    bool saveBankAs();
     bool writeBankFile(const QString &path, const QByteArray &content);
     void initializeBank();
     void showVoice(const synth::Patch &patch, const QString &message);
