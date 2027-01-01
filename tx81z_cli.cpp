@@ -3,10 +3,7 @@
 #include <iostream>
 #include <iterator>
 
-#include <libremidi/configurations.hpp>
-#include <libremidi/libremidi.hpp>
-
-#include "midi_session.hpp"
+#include "winmm_backend.hpp"
 #include "yamaha4op_driver.hpp"
 
 using namespace synth;
@@ -100,8 +97,7 @@ std::string lower(std::string s)
 }
 
 // An exact name wins over a partial one; anything ambiguous is an error.
-template <typename Port>
-const Port &choosePort(const std::vector<Port> &ports, const std::string &wanted, const std::string &kind)
+std::string choosePort(const std::vector<std::string> &ports, const std::string &wanted, const std::string &kind)
 {
     if (wanted.empty())
         throw UsageError("choose an " + kind + " port with --port or --" + (kind == "input" ? "in" : "out"));
@@ -112,83 +108,33 @@ const Port &choosePort(const std::vector<Port> &ports, const std::string &wanted
         return ports[static_cast<std::size_t>(
             parseInt(kind + " port number", wanted, 0, static_cast<int>(ports.size()) - 1))];
     }
-    const Port *match = nullptr;
-    int matches = 0;
+    std::vector<std::string> matches;
     for (const auto &p : ports)
     {
-        const auto name = lower(p.display_name);
-        if (name == lower(wanted))
+        if (lower(p) == lower(wanted))
             return p;
-        if (name.find(lower(wanted)) != std::string::npos)
-        {
-            match = &p;
-            ++matches;
-        }
+        if (lower(p).find(lower(wanted)) != std::string::npos)
+            matches.push_back(p);
     }
-    if (matches == 0)
+    if (matches.empty())
         throw std::runtime_error("no MIDI " + kind + " port matches \"" + wanted + "\"");
-    if (matches > 1)
+    if (matches.size() > 1)
         throw std::runtime_error("several MIDI " + kind + " ports match \"" + wanted + "\"; use its number");
-    return *match;
+    return matches.front();
 }
-
-libremidi::observer makeObserver()
-{
-    return libremidi::observer(libremidi::observer_configuration{}, libremidi::winmm_observer_configuration{});
-}
-
-// Both ports of one synth. Input bytes go to the inbox on WinMM's thread.
-class WinMidiTransport final : public MidiTransport {
-public:
-    WinMidiTransport(const Options &o, SysexInbox &inbox)
-        : in_(inputConfig(inbox), libremidi::winmm_input_configuration{}),
-          out_(libremidi::output_configuration{}, libremidi::winmm_output_configuration{})
-    {
-        const auto observer = makeObserver();
-        const auto inputs = observer.get_input_ports();
-        const auto outputs = observer.get_output_ports();
-        const auto &in = choosePort(inputs, o.in, "input");
-        const auto &out = choosePort(outputs, o.out, "output");
-        std::cout << "In:  " << in.display_name << "\nOut: " << out.display_name << "\n";
-        if (in_.open_port(in) != stdx::error{})
-            throw std::runtime_error("cannot open input port " + in.display_name + " (in use by another program?)");
-        if (out_.open_port(out) != stdx::error{})
-            throw std::runtime_error("cannot open output port " + out.display_name + " (in use by another program?)");
-    }
-
-    void send(std::span<const std::uint8_t> message) override
-    {
-        if (out_.send_message(message) != stdx::error{})
-            throw std::runtime_error("sending MIDI failed");
-    }
-
-private:
-    libremidi::midi_in in_;
-    libremidi::midi_out out_;
-
-    // Raw data, because libremidi's own reassembly keeps real-time bytes that
-    // arrive between two parts of a split SysEx message.
-    static libremidi::input_configuration inputConfig(SysexInbox &inbox)
-    {
-        libremidi::input_configuration c;
-        c.on_raw_data = [&inbox](std::span<const std::uint8_t> bytes, libremidi::timestamp) { inbox.push(bytes); };
-        c.ignore_sysex = false;
-        return c;
-    }
-};
 
 int listPorts()
 {
-    const auto observer = makeObserver();
-    const auto print = [](const char *title, const auto &ports) {
+    const auto names = WinMidiTransport::list();
+    const auto print = [](const char *title, const std::vector<std::string> &ports) {
         std::cout << title << "\n";
         for (std::size_t i = 0; i < ports.size(); ++i)
-            std::cout << "  " << i << "  " << ports[i].display_name << "\n";
+            std::cout << "  " << i << "  " << ports[i] << "\n";
         if (ports.empty())
             std::cout << "  (none)\n";
     };
-    print("Inputs:", observer.get_input_ports());
-    print("Outputs:", observer.get_output_ports());
+    print("Inputs:", names.inputs);
+    print("Outputs:", names.outputs);
     return 0;
 }
 
@@ -295,7 +241,11 @@ try
 
     const Yamaha4OpDriver driver(device, o.channel - 1);
     SysexInbox inbox;
-    WinMidiTransport transport(o, inbox);
+    const auto ports = WinMidiTransport::list();
+    const auto in = choosePort(ports.inputs, o.in, "input");
+    const auto out = choosePort(ports.outputs, o.out, "output");
+    std::cout << "In:  " << in << "\nOut: " << out << "\n";
+    WinMidiTransport transport(in, out, inbox);
     PacedSender sender(transport, device->messageGap);
     const Millis timeout(o.timeoutMs);
 

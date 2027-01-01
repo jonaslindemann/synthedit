@@ -36,7 +36,8 @@ enum class Encoding {
 struct ParameterDef {
     std::string id;    // stable key, e.g. "op1.level"
     std::string name;  // UI label
-    std::string group; // UI page/section
+    std::string group; // UI section
+    std::string page;  // UI page (tab) holding the section
     std::string block; // which data block it lives in
     std::size_t offset = 0;
     std::size_t size = 1;
@@ -106,6 +107,7 @@ public:
                         continue;
                     def.id = inst.at("id").get<std::string>() + "." + def.id;
                     def.group = inst.at("group");
+                    def.page = t.value("page", def.page);
                     def.offset += inst.at("base").at(def.block).get<std::size_t>();
                     d.add(std::move(def));
                 }
@@ -146,6 +148,7 @@ private:
         p.id = j.at("id");
         p.name = j.at("name");
         p.group = j.value("group", "");
+        p.page = j.value("page", "Voice");
         p.block = j.at("block");
         p.offset = j.at("offset");
         p.size = j.value("size", std::size_t{1});
@@ -205,6 +208,13 @@ public:
     {
         if (v < p.min || v > p.max)
             throw std::out_of_range(p.id);
+        restore(p, v);
+    }
+
+    // Like set, but accepts any value that get returned, even one outside the
+    // described range.
+    void restore(const ParameterDef &p, int v)
+    {
         auto &b = data_.at(p.block);
         const int bits = p.encoding == Encoding::U7 ? 7 : 4;
         for (std::size_t i = p.size; i-- > 0; v >>= bits)

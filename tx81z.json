@@ -13,11 +13,12 @@
 
   "templates": [
     {
+      "page": "Operators",
       "instances": [
-        { "id": "op4", "group": "Operator 4", "base": { "vced": 0,  "aced": 0 } },
+        { "id": "op1", "group": "Operator 1", "base": { "vced": 39, "aced": 15 }, "exclude": ["egShift"] },
         { "id": "op2", "group": "Operator 2", "base": { "vced": 13, "aced": 5 } },
         { "id": "op3", "group": "Operator 3", "base": { "vced": 26, "aced": 10 } },
-        { "id": "op1", "group": "Operator 1", "base": { "vced": 39, "aced": 15 }, "exclude": ["egShift"] }
+        { "id": "op4", "group": "Operator 4", "base": { "vced": 0,  "aced": 0 } }
       ],
       "parameters": [
         { "id": "attack",       "name": "Attack Rate",        "block": "vced", "offset": 0,  "max": 31 },

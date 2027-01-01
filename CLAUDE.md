@@ -8,11 +8,12 @@ All are connected through WIDI Bluetooth MIDI adapters.
 
 - Done: Qt-free core, TX81Z edit-buffer driver, TX81Z description (96 parameters),
   simulated round-trip test (passes; clean with -Wall -Wextra, ASan and UBSan),
-  Windows command-line tool with libremidi port code.
+  Windows command-line tool with libremidi port code, first Qt UI (reads the edit
+  buffer, live edits, undo; confirmed on the real TX81Z).
 - Works on a real TX81Z over WIDI (2027-01-01, channel 1), all verified by
   read-back: reading the edit buffer, changing one VCED (op1.level) and one ACED
   (op1.waveform) parameter, and sending a whole voice.
-- Missing: Qt UI, SQLite librarian, TX81Z banks (VMEM) and
+- Missing: UI for voice names and .syx files, SQLite librarian, TX81Z banks (VMEM) and
   performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
@@ -23,6 +24,12 @@ VCPKG_ROOT, or define it in CMakeUserPresets.json (not in git; preset `local`).
     cmake --preset windows        # or: cmake --preset local
     cmake --build --preset release
     ctest --preset release
+
+Qt 6 (6.5 or later, MSVC build) is not taken from vcpkg. Set the CMake cache variable
+SYNTHEDIT_QT_DIR to the installation, e.g. `E:/Qt/6.12.1/msvc2022_64`, in
+CMakeUserPresets.json, with -D, or as an environment variable before the first
+configure. If it is empty, CMake searches the usual places and skips the UI when
+there is no Qt. `SYNTHEDIT_BUILD_UI=OFF` always skips it.
 
 `vcpkg-ports/libremidi` overrides vcpkg's libremidi 5.4.3 with a later commit that
 fixes buffer handling when a WinMM input port is closed.
@@ -35,8 +42,14 @@ fixes buffer handling when a WinMM input port is closed.
 - `tx81z.json`: parameter description; operators use a template with instances
 - `midi_session.hpp`: SysexInbox (reassembles SysEx, thread-safe), fetchEditBuffer,
   decodeDump, value parsing and patch comparison; no MIDI library or synth specifics
+- `midi_ports.hpp`, `winmm_backend.hpp`: port listing and opening; the interface
+  and its libremidi implementation, shared by the tool and the UI
+- `ui/`: Qt UI. MainWindow builds the controls from the description (`page` = tab,
+  `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does all
+  MIDI on its own thread. Nothing in it is specific to the TX81Z except `main.cpp`.
+- `fake_tx81z.hpp`: simulated synth for the tests
 - `tx81z_cli.cpp`: command-line tool (list, params, get, set, send); Windows only
-- `test_tx81z.cpp`, `test_midi_session.cpp`: hardware-free tests
+- `test_tx81z.cpp`, `test_midi_session.cpp`, `ui/test_ui.cpp`: hardware-free tests
 
 ## Design decisions
 
@@ -80,6 +93,5 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-The TX81Z edit-buffer protocol is confirmed on hardware, so UI work can start.
-The TX81Z is connected through the WIDI Uhost, not the UMC1820. To back up or
-restore a voice: `tx81z_cli get --save FILE`, `tx81z_cli send FILE`.
+Add voice names and opening/saving .syx files to the UI, then the librarian. The
+TX81Z is connected through the WIDI Uhost.
