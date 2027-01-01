@@ -4,7 +4,7 @@
 #include <QObject>
 #include <QUndoStack>
 
-#include "synthcore.hpp"
+#include "core/synthcore.hpp"
 
 class PatchEditor : public QObject {
     Q_OBJECT

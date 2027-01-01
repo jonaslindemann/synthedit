@@ -5,7 +5,7 @@
 #include <array>
 #include <string_view>
 
-#include "synthcore.hpp"
+#include "core/synthcore.hpp"
 
 namespace synth {
 

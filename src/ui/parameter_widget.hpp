@@ -5,7 +5,7 @@
 #include <QSlider>
 #include <QSpinBox>
 
-#include "synthcore.hpp"
+#include "core/synthcore.hpp"
 
 // A list for named values, otherwise a slider with a number box.
 class ParameterWidget : public QWidget {

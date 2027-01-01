@@ -1,0 +1,22 @@
+qt_standard_project_setup()
+
+add_library(synthedit_ui STATIC
+  main_window.cpp main_window.hpp
+  midi_worker.cpp midi_worker.hpp
+  note_keyboard.cpp note_keyboard.hpp
+  parameter_widget.cpp parameter_widget.hpp
+  patch_editor.cpp patch_editor.hpp)
+target_link_libraries(synthedit_ui PUBLIC Qt6::Widgets synthcore)
+
+if(WIN32)
+  qt_add_executable(synthedit WIN32 main.cpp)
+  target_link_libraries(synthedit PRIVATE synthedit_ui synthmidi)
+  qt_add_resources(synthedit descriptions PREFIX / BASE ${PROJECT_SOURCE_DIR}/src/devices
+    FILES ${PROJECT_SOURCE_DIR}/src/devices/tx81z.json)
+  set_target_properties(synthedit PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+  # Copy the Qt DLLs next to the program so that it starts by double-clicking.
+  add_custom_command(TARGET synthedit POST_BUILD
+    COMMAND Qt6::windeployqt --verbose 0 --no-translations --no-compiler-runtime --no-system-d3d-compiler
+            --no-opengl-sw $<TARGET_FILE:synthedit>
+    VERBATIM)
+endif()

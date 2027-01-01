@@ -4,7 +4,7 @@
 #include <libremidi/configurations.hpp>
 #include <libremidi/libremidi.hpp>
 
-#include "midi_ports.hpp"
+#include "core/midi_ports.hpp"
 
 namespace synth {
 

@@ -3,8 +3,8 @@
 #include <iostream>
 #include <iterator>
 
-#include "winmm_backend.hpp"
-#include "yamaha4op_driver.hpp"
+#include "midi/winmm_backend.hpp"
+#include "devices/yamaha4op_driver.hpp"
 
 using namespace synth;
 

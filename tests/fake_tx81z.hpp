@@ -1,8 +1,8 @@
 // fake_tx81z.hpp - simulated TX81Z for tests.
 #pragma once
 
-#include "midi_session.hpp"
-#include "yamaha4op_driver.hpp"
+#include "core/midi_session.hpp"
+#include "devices/yamaha4op_driver.hpp"
 
 namespace synth {
 

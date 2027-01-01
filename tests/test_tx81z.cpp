@@ -3,7 +3,7 @@
 #include <iostream>
 #include <set>
 
-#include "yamaha4op_driver.hpp"
+#include "devices/yamaha4op_driver.hpp"
 
 #define CHECK(x)                                                                                                       \
     do                                                                                                                 \

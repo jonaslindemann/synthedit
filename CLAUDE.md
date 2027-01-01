@@ -37,22 +37,28 @@ fixes buffer handling when a WinMM input port is closed.
 
 ## Files
 
-- `synthcore.hpp`: DeviceDescription, Patch, DumpReceiver, SynthDriver,
-  DriverRegistry, MidiTransport, PacedSender
-- `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED)
-- `tx81z.json`: parameter description; operators use a template with instances
-- `midi_session.hpp`: SysexInbox (reassembles SysEx, thread-safe), fetchEditBuffer,
-  decodeDump, value parsing and patch comparison; no MIDI library or synth specifics
-- `midi_ports.hpp`, `winmm_backend.hpp`: port listing and opening; the interface
-  and its libremidi implementation, shared by the tool and the UI
-- `ui/`: Qt UI. MainWindow builds the controls from the description (`page` = tab,
-  `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does all
-  MIDI on its own thread. NoteKeyboard plays notes from the computer keyboard
+`src/` is the include root ("core/synthcore.hpp"); files in one directory include
+each other by plain name. `core` depends on nothing else here; `devices` and `midi`
+depend only on `core`.
+
+- `src/core/`: no Qt, MIDI library or synth specifics
+  - `synthcore.hpp`: DeviceDescription, Patch, DumpReceiver, VoiceSelector,
+    SynthDriver, DriverRegistry, MidiTransport, PacedSender
+  - `midi_session.hpp`: SysexInbox (reassembles SysEx, thread-safe),
+    fetchEditBuffer, selectVoice, decodeDump, value parsing and patch comparison
+  - `midi_ports.hpp`: interface for listing and opening ports
+- `src/devices/`: one driver per protocol family, one JSON description per device
+  - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED, voice selection)
+  - `tx81z.json`: parameters and banks; operators use a template with instances
+- `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
+- `src/cli/`: `tx81z_cli` (list, params, get, select, set, send); Windows only
+- `src/ui/`: Qt UI. MainWindow builds the controls from the description (`page` =
+  tab, `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does
+  all MIDI on its own thread. NoteKeyboard plays notes from the computer keyboard
   (Renoise layout, by scan code, through an application event filter) or the mouse;
-  notes bypass PacedSender so that they are not late. Nothing in it is specific to the TX81Z except `main.cpp`.
-- `fake_tx81z.hpp`: simulated synth for the tests
-- `tx81z_cli.cpp`: command-line tool (list, params, get, select, set, send); Windows only
-- `test_tx81z.cpp`, `test_midi_session.cpp`, `ui/test_ui.cpp`: hardware-free tests
+  notes bypass PacedSender so that they are not late. Nothing in it is specific to
+  the TX81Z except `main.cpp`.
+- `tests/`: need no hardware; `fake_tx81z.hpp` is a simulated synth
 
 ## Design decisions
 
@@ -70,7 +76,7 @@ fixes buffer handling when a WinMM input port is closed.
 
 - The UI is "live" while the synth is known to hold the window's voice; only then
   are edits sent. A failure ends that but keeps the voice in the window.
-- Selecting a stored voice: see Selector in `yamaha4op_driver.hpp`. It reads the
+- Selecting a stored voice: see Selector in the Yamaha driver. It reads the
   synth's settings first, changes them only if needed and always puts them back.
 - Renaming sends the whole voice, which is confirmed on hardware; name bytes as
   parameter changes are not.

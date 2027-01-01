@@ -4,7 +4,7 @@
 #include <QObject>
 #include <QTimer>
 
-#include "midi_ports.hpp"
+#include "core/midi_ports.hpp"
 
 struct Connection {
     std::string in, out;

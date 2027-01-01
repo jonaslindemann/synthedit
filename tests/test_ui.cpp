@@ -8,7 +8,7 @@
 #include <mutex>
 
 #include "fake_tx81z.hpp"
-#include "main_window.hpp"
+#include "ui/main_window.hpp"
 
 using namespace synth;
 
