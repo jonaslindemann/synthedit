@@ -1,5 +1,5 @@
 // Command-line tool for checking the Proteus 2000's protocol against real hardware.
-// It only asks questions: nothing in the synth is changed.
+// It never changes stored presets.
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -18,6 +18,9 @@ constexpr const char *kUsage = R"(Usage:
   p2k_cli preset N ROM [options]            read a stored preset; ROM 0 is user memory
   p2k_cli names TYPE ROM FIRST COUNT [options]
                                             TYPE: preset, instrument, arp, setup, demo, riff
+  p2k_cli value ID LAYER [options]          read one parameter of the current preset
+  p2k_cli set ID LAYER VALUE [options]      change it, then read it back
+                                            ID: see E-mu's specification, LAYER: 1-4
 
 Options:
   --port P       port for both directions: a number or part of the name
@@ -27,7 +30,7 @@ Options:
   --timeout MS   how long to wait for an answer (default 3000)
   --save FILE    preset: write the received SysEx to a new file
 
-Nothing in the synth is changed.
+set changes the current preset only, until another one is selected. Nothing is stored.
 )";
 
 struct Options {
@@ -80,6 +83,13 @@ public:
         const auto ports = WinMidiTransport::list();
         midi_ = std::make_unique<WinMidiTransport>(choosePort(ports.inputs, o.in, "input"),
                                                    choosePort(ports.outputs, o.out, "output"), inbox_);
+    }
+
+    // For messages without an answer.
+    void send(const Bytes &message)
+    {
+        midi_->send(message);
+        std::this_thread::sleep_for(Millis(50)); // a guess
     }
 
     // Sends a request and passes what arrives to take() until that returns true.
@@ -215,6 +225,61 @@ int names(const Options &o)
     return 0;
 }
 
+// Reads or changes one parameter of a layer in the edit buffer.
+int parameter(const Options &o, bool change)
+{
+    if (o.args.size() != (change ? 4 : 3))
+        throw UsageError(change ? "set needs ID LAYER VALUE" : "value needs ID LAYER");
+    const int id = parseInt("ID", o.args[1], 899, 0x3FFF);
+    const int layer = parseInt("LAYER", o.args[2], 1, 4) - 1;
+
+    Session s(o);
+    const auto read = [&](int wanted) {
+        int value = 0;
+        s.ask(p2k::parameterRequest(o.id, wanted), [&](const Bytes &m) {
+            const auto p = p2k::parseParameter(m);
+            if (!p || p->id != wanted)
+                return false;
+            value = p->value;
+            return true;
+        });
+        return value;
+    };
+    // An edit must never reach a stored preset, so check where it would go.
+    const auto point = [&](const char *name, int selector, int value) {
+        const int before = read(selector);
+        if (before != value)
+            s.send(p2k::parameterEdit(o.id, selector, value));
+        const int now = before == value ? before : read(selector);
+        std::cout << name << ": was " << before << ", is " << now << "\n";
+        if (now != value)
+            throw std::runtime_error("the synth did not select the edit buffer and layer; nothing was changed");
+    };
+    point("Preset select", p2k::kPresetSelect, -1);
+    point("Layer select", p2k::kLayerSelect, layer);
+
+    p2k::ParameterRange range;
+    s.ask(p2k::rangeRequest(o.id, id), [&](const Bytes &m) {
+        const auto found = p2k::parseRange(m);
+        if (!found || found->id != id)
+            return false;
+        range = *found;
+        return true;
+    });
+    const int old = read(id);
+    std::cout << "Parameter " << id << ": " << old << " (" << range.min << " to " << range.max << ", default "
+              << range.initial << (range.readOnly ? ", read only" : "") << ")\n";
+    if (!change)
+        return 0;
+    if (range.readOnly)
+        throw std::runtime_error("the synth does not allow changing this parameter");
+    const int value = parseInt("VALUE", o.args[3], range.min, range.max);
+    s.send(p2k::parameterEdit(o.id, id, value));
+    const int now = read(id);
+    std::cout << "Sent " << value << ", read back " << now << "\n";
+    return now == value ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -230,6 +295,8 @@ try
         return preset(o);
     if (command == "names")
         return names(o);
+    if (command == "value" || command == "set")
+        return parameter(o, command == "set");
     std::cerr << kUsage;
     return 2;
 } catch (const UsageError &e)

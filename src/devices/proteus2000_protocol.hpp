@@ -1,6 +1,6 @@
 // proteus2000_protocol.hpp - SysEx messages of the E-mu Proteus 2000 family.
-// From E-mu's "Proteus Family System Exclusive Specification 2.2". Only requests, which
-// change nothing in the synth, and their replies.
+// From E-mu's "Proteus Family System Exclusive Specification 2.2". Requests and their
+// replies, and changing one parameter.
 #pragma once
 
 #include <array>
@@ -27,6 +27,12 @@ enum class ObjectType : std::uint8_t {
 inline int word(std::span<const std::uint8_t> m, std::size_t at)
 {
     return m[at] | m[at + 1] << 7;
+}
+
+inline int signedWord(std::span<const std::uint8_t> m, std::size_t at)
+{
+    const int v = word(m, at);
+    return v < 0x2000 ? v : v - 0x4000;
 }
 
 inline Bytes message(int deviceId, std::initializer_list<int> bytes, std::initializer_list<int> words = {})
@@ -62,6 +68,25 @@ inline Bytes nameRequest(int deviceId, ObjectType type, int number, int romId)
 inline Bytes presetRequest(int deviceId, int number, int romId)
 {
     return message(deviceId, {0x11, 0x04}, {number, romId});
+}
+
+// Parameters that say what the other parameter ids refer to.
+constexpr int kPresetSelect = 897; // -1: the edit buffer. Otherwise edits go to a stored preset!
+constexpr int kLayerSelect = 898;  // 0-3, -1: all layers
+
+inline Bytes parameterEdit(int deviceId, int id, int value)
+{
+    return message(deviceId, {0x01, 0x02}, {id, value});
+}
+
+inline Bytes parameterRequest(int deviceId, int id)
+{
+    return message(deviceId, {0x02, 0x01}, {id});
+}
+
+inline Bytes rangeRequest(int deviceId, int id)
+{
+    return message(deviceId, {0x04}, {id});
 }
 
 // Is it a message of this family with this command, and at least this long?
@@ -109,6 +134,29 @@ inline std::optional<Configuration> parseConfiguration(std::span<const std::uint
         c.roms.push_back({word(m, at), word(m, at + 2), word(m, at + 4)});
     }
     return c;
+}
+
+struct ParameterValue {
+    int id = 0, value = 0;
+};
+
+inline std::optional<ParameterValue> parseParameter(std::span<const std::uint8_t> m)
+{
+    if (!isCommand(m, 0x01) || m.size() != 12 || m[6] != 2)
+        return std::nullopt;
+    return ParameterValue{word(m, 7), signedWord(m, 9)};
+}
+
+struct ParameterRange {
+    int id = 0, min = 0, max = 0, initial = 0;
+    bool readOnly = false;
+};
+
+inline std::optional<ParameterRange> parseRange(std::span<const std::uint8_t> m)
+{
+    if (!isCommand(m, 0x03) || m.size() != 16)
+        return std::nullopt;
+    return ParameterRange{word(m, 6), signedWord(m, 8), signedWord(m, 10), signedWord(m, 12), m[14] != 0};
 }
 
 struct ObjectName {

@@ -69,6 +69,15 @@ int main()
     const auto n = parseName(name);
     CHECK(n && n->type == 1 && n->number == 5 && n->romId == 13 && n->name == text);
 
+    // The specification's preset select (id 01h,07h), pointed at the edit buffer.
+    const auto edit = parameterEdit(18, kPresetSelect, -1);
+    CHECK((edit == Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 1, 2, 1, 7, 0x7F, 0x7F, 0xF7}));
+    CHECK(parseParameter(edit)->id == kPresetSelect && parseParameter(edit)->value == -1);
+    CHECK((parameterRequest(18, 1410) == Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 2, 1, 2, 11, 0xF7}));
+    CHECK((rangeRequest(18, 1410) == Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 4, 2, 11, 0xF7}));
+    const auto range = parseRange(Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 3, 2, 11, 0x20, 0x7F, 10, 0, 0, 0, 0, 0xF7});
+    CHECK(range && range->id == 1410 && range->min == -96 && range->max == 10 && !range->readOnly);
+
     // A preset with the sizes that Edisyn documents: 1502 bytes, so 7 packets.
     Bytes data(text.begin(), text.end());
     while (data.size() < 1502)

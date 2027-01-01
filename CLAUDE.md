@@ -37,7 +37,8 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Renaming in the library is tested automatically only; it does not involve the synth.
 - Launch Control XL 3 as a controller: works with the real one and the real TX81Z.
 - Proteus 2000: `p2k_cli` reads identity, ROMs, presets and names from the real synth (over
-  WIDI). Nothing has been sent to it that changes anything; there is no driver yet.
+  WIDI) and changes single parameters of the edit buffer (layer 1's volume, verified by
+  read-back). Sending whole presets is not written yet; there is no driver.
 - Missing: TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
@@ -81,7 +82,7 @@ depend only on `core`.
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
   (input) and WinMM directly (output)
 - `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, write, set,
-  send) and `p2k_cli` (list, info, preset, names; changes nothing in the synth);
+  send) and `p2k_cli` (list, info, preset, names, value, set; never changes stored presets);
   Windows only
 - `src/ui/`: Qt UI. MainWindow builds the controls from the description (`page` =
   tab, `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does
@@ -206,9 +207,12 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
 - Data: name (16 bytes), then 52 common, 19 reserved (arpeggiator (E)), 16 effects, 20 links and
   4 layers of 31 general, 3 filter, 10 LFO, 42 envelope and 72 patchcord values, in the order
   of the parameter ids. The header states the counts. The last envelope value is junk (E).
+- Edits go to the preset that parameter 897 selects (-1: edit buffer) and the layer in 898 (0-3).
+  Read 897 back before editing, so that a stored preset is never changed by mistake.
+- The synth reports each parameter's range and default (command 04). Use that to check the
+  specification's ranges, some of which are wrong (E).
 - Not tried yet (E): parameter edits stop working after a preset was sent until an extra
-  message is sent; a long stream of edits is too much for the synth; the specification has
-  wrong ranges; a pause of 150 ms is needed between the packets of a preset that is sent.
+  message is sent; a long stream of edits is too much for the synth; a pause of 150 ms is needed between the packets of a preset that is sent.
 - User presets are in flash memory, which wears out (E): never use one as scratch space.
 
 ## Unverified, check the MIDI implementation charts first
