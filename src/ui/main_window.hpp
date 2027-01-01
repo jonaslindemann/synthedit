@@ -41,6 +41,8 @@ public:
     };
     // Asked when unsaved changes would be lost. Replaceable for tests.
     std::function<Answer()> askToSave;
+    // Asked before all voices of the bank are replaced. Save: save the old bank first.
+    std::function<Answer(const QString &question)> askToInitialize;
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -66,6 +68,10 @@ private:
     QByteArray bankDump_;                  // the whole bank as SysEx
     QString bankName_;
     bool bankFromSynth_ = false;
+    std::size_t bankIndex_ = 0; // these two: where it came from, if from the synth
+    Connection bankConnection_;
+    Connection reading_; // becomes bankConnection_ if the bank arrives
+    QPushButton *initBank_;
     QAction *open_, *save_, *saveAs_;
     QString file_;      // empty: the voice has no file yet
     QString directory_; // where file dialogs start
@@ -93,7 +99,8 @@ private:
     void readBank();
     void showBank(std::vector<synth::Patch> voices, const QByteArray &dump, const QString &name, const QString &prefix);
     void loadBankVoice(int row);
-    void saveBankAs();
+    bool saveBankAs();
+    void initializeBank();
     void showVoice(const synth::Patch &patch, const QString &message);
     void onVoiceRead(const synth::Patch &patch);
     void showFailure(const QString &message);

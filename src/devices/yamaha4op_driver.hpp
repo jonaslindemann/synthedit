@@ -64,6 +64,25 @@ public:
         return std::make_unique<BankReceiver>(device_, channel_);
     }
 
+    std::vector<Bytes> encodeBank(std::size_t bank, const std::vector<Patch> &voices) const override
+    {
+        if (bank != 0 || voices.size() != static_cast<std::size_t>(device_->banks.at(0).size))
+            throw std::invalid_argument("only the whole internal bank can be written");
+        Bytes data;
+        for (const auto &p : voices)
+        {
+            const auto packed = BankReceiver::pack(p);
+            data.insert(data.end(), packed.begin(), packed.end());
+        }
+        return {bulk(0x04, data)};
+    }
+
+    std::string bankWriteHint() const override
+    {
+        return "Check that Memory Protect is off on the synth (UTILITY); it turns itself on at power-up"
+               " and, according to the manual, after every bank received.";
+    }
+
     std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, std::size_t bank, int number) const override
     {
         int memory = number;
@@ -188,6 +207,26 @@ private:
             for (std::size_t i = 0; i < kVoices; ++i)
                 r.bank.push_back(unpack(data.subspan(i * kPacked, kPacked)));
             return r;
+        }
+
+        static Bytes pack(const Patch &p)
+        {
+            const auto &vced = p.block("vced");
+            const auto &aced = p.block("aced");
+            Bytes packed(kPacked);
+            const auto copy = [&](std::span<const Field> fields, std::size_t to, const Bytes &in, std::size_t from) {
+                for (const auto &f : fields)
+                    packed[to + f.from] |= static_cast<std::uint8_t>((in[from + f.to] & f.mask) << f.shift);
+            };
+            for (std::size_t op = 0; op < 4; ++op)
+            {
+                copy(kOperator, 10 * op, vced, 13 * op);
+                copy(kOperatorAced, 2 * op, aced, 5 * op);
+            }
+            copy(kCommon, 0, vced, 0);
+            copy(kCommonAced, 0, aced, 0);
+            std::copy_n(vced.begin() + 71, 22, packed.begin() + 51);
+            return packed;
         }
 
     private:

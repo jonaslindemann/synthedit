@@ -1,4 +1,5 @@
 // Command-line tool for checking the TX81Z driver against real hardware.
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -17,6 +18,7 @@ constexpr const char *kUsage = R"(Usage:
   tx81z_cli get [options]               read the current voice, print its name
   tx81z_cli select BANK N [options]     load a stored voice, e.g. select A 5, and read it
   tx81z_cli bank [options]              read and list the internal bank (I)
+  tx81z_cli init --save FILE [options]  replace all 32 voices of bank I with voice I01
   tx81z_cli set PARAM VALUE [options]   change one parameter, then read it back
   tx81z_cli send FILE [options]         load a saved voice, then read it back
 
@@ -29,8 +31,10 @@ Options:
   --all          get, select: also print every parameter
   --save FILE    get, select, bank: write the received SysEx to FILE
                  send: first save the voice that is about to be replaced
+                 init: first save the old bank, to a new file (required)
 
-get and bank change nothing. set, send and select change the edit buffer only; stored voices are not touched.
+get and bank change nothing. set, send and select change the edit buffer only.
+init overwrites the stored voices.
 )";
 
 struct UsageError : std::runtime_error {
@@ -215,16 +219,19 @@ try
 {
     const auto o = parseOptions(argc, argv);
     const std::string command = o.args.empty() ? "" : o.args[0];
-    const std::map<std::string, std::size_t> commands{{"list", 1}, {"params", 1}, {"get", 1},  {"set", 3},
-                                                      {"send", 2}, {"select", 3}, {"bank", 1}, {"voices", 2}};
+    const std::map<std::string, std::size_t> commands{{"list", 1}, {"params", 1}, {"get", 1},
+                                                      {"set", 3},  {"send", 2},   {"select", 3},
+                                                      {"bank", 1}, {"init", 1},   {"voices", 2}};
     const auto known = commands.find(command);
     if (known == commands.end() || o.args.size() != known->second)
         throw UsageError(command.empty() ? "no command given" : "bad command or arguments");
     const bool reads = command == "get" || command == "select";
     if (o.all && !reads)
         throw UsageError("--all only works with get and select");
-    if (!o.save.empty() && !reads && command != "send" && command != "bank")
-        throw UsageError("--save only works with get, select, bank and send");
+    if (!o.save.empty() && !reads && command != "send" && command != "bank" && command != "init")
+        throw UsageError("--save only works with get, select, bank, init and send");
+    if (command == "init" && (o.save.empty() || std::filesystem::exists(o.save)))
+        throw UsageError("init needs --save with a file that does not exist yet, for the old voices");
     if (command == "list")
         return listPorts();
 
@@ -283,7 +290,7 @@ try
     PacedSender sender(transport, device->messageGap);
     const Millis timeout(o.timeoutMs);
 
-    if (command == "bank")
+    if (command == "bank" || command == "init")
     {
         const auto r = fetchBank(driver, sender, inbox, 0, timeout);
         if (!r.error.empty())
@@ -294,6 +301,19 @@ try
         listVoices(r.bank);
         if (!o.save.empty())
             saveDump(r.dump, o.save);
+        if (command == "bank")
+            return 0;
+
+        const auto voices = filledWithFirst(r.bank);
+        std::cout << "Writing " << printable(voices.front().name()) << " to all " << voices.size() << " places\n";
+        const auto written = writeBank(driver, sender, inbox, 0, voices, timeout);
+        if (!written.error.empty())
+        {
+            std::cerr << "Not verified: " << written.error
+                      << "\nThe bank may be partly replaced; check it with tx81z_cli bank.\n";
+            return 1;
+        }
+        std::cout << "Verified: the synth reports exactly the bank that was sent.\n";
         return 0;
     }
 

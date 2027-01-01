@@ -19,8 +19,11 @@ All are connected through WIDI Bluetooth MIDI adapters.
   panel is tested only against the simulated synth. Unpacking was compared with six
   voices loaded one by one: a valid voice is identical, and five damaged ones differ
   only where the synth forces values into range while loading.
-- Missing: SQLite librarian, writing banks to the synth (replaces all 32 stored
-  voices), TX81Z performances (PCED/PMEM), JV and Proteus drivers.
+- Initializing bank I (all voices replaced with I01) works on the real TX81Z with
+  `tx81z_cli init`, verified by read-back; the UI button is tested only against the
+  simulated synth.
+- Missing: SQLite librarian, writing other banks to the synth (writeBank can do it, but
+  there is no UI or command), TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
 
@@ -50,14 +53,15 @@ depend only on `core`.
   - `synthcore.hpp`: DeviceDescription, Patch, DumpReceiver, VoiceSelector,
     SynthDriver, DriverRegistry, MidiTransport, PacedSender
   - `midi_session.hpp`: SysexInbox (reassembles SysEx, thread-safe),
-    fetchEditBuffer, fetchBank, selectVoice, decodeVoices, value parsing and patch
+    fetchEditBuffer, fetchBank, writeBank, selectVoice, decodeVoices, value parsing and patch
     comparison
   - `midi_ports.hpp`: interface for listing and opening ports
 - `src/devices/`: one driver per protocol family, one JSON description per device
   - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED, VMEM, voice selection)
   - `tx81z.json`: parameters and banks; operators use a template with instances
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
-- `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, set, send);
+  (input) and WinMM directly (output)
+- `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, set, send);
   Windows only
 - `src/ui/`: Qt UI. MainWindow builds the controls from the description (`page` =
   tab, `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does
@@ -87,6 +91,9 @@ depend only on `core`.
   synth's settings first, changes them only if needed and always puts them back.
 - A bank is saved as the SysEx it came in, not packed again. Editing a voice from it
   does not change the bank.
+- Writing a bank overwrites stored voices: ask first, offer a backup, read back. The UI
+  only overwrites a bank it has shown, on the connection it came from. Memory Protect
+  (system setup byte 8) is never changed for the user.
 - Renaming sends the whole voice, which is confirmed on hardware; name bytes as
   parameter changes are not.
 
@@ -107,6 +114,12 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 - The WIDI adapter holds back a 5-byte SysEx until more data follows (a 15-byte one
   goes out at once). fetchDump therefore sends a filler `F0 7D ... F7` after a short
   request. Not measured for the 7-byte parameter changes.
+- The adapter loses bursts of about 500 bytes or more, and the synth is then silent for
+  10 s. WinMidiOutput therefore sends long messages in 48-byte pieces at 1000 us/byte;
+  at 400 a bank broke off after 3518 bytes. libremidi cannot do that on Windows, so it
+  only does input and port names.
+- The synth stores a bank while receiving it: a broken transfer leaves it partly
+  replaced. Unlike the manual says, Memory Protect stayed off after a bank was received.
 - Voices are selected by program change, which goes through a user-editable table
   (request/bulk tag `LM  8976S1`, 128 x 2 bytes, 0-159 = I01-D32) and is ignored if
   "P. Change" (system setup `LM  8976S0`, byte 3: 0 off, 1 common, 2 individual) is

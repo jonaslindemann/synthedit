@@ -179,6 +179,13 @@ int main(int argc, char **argv)
     CHECK(unpacked.size() == packed.size());
     for (std::size_t i = 0; i < packed.size(); ++i)
         CHECK(differences(packed[i], unpacked[i]).empty());
+    for (std::size_t i = 0; i < packed.size(); i += 32) // and back, byte for byte
+    {
+        const auto first = packed.begin() + static_cast<std::ptrdiff_t>(i);
+        CHECK(driver.encodeBank(0, {first, first + 32}).at(0) == FakeTx81z::packBank({first, first + 32}, 2));
+    }
+    CHECK(throws([&] { driver.encodeBank(1, {packed.begin(), packed.begin() + 32}); }));
+    CHECK(throws([&] { driver.encodeBank(0, {packed.begin(), packed.begin() + 31}); }));
 
     // Files may mix banks and single voices.
     auto mixed = file;
@@ -205,6 +212,25 @@ int main(int argc, char **argv)
     synth.corrupt = true;
     CHECK(fetchBank(driver, sender, inbox, 0, Millis(2000)).error == "checksum error");
     synth.corrupt = false;
+
+    // Fill the bank with its first voice; a protected memory is noticed.
+    Patch init(device);
+    init.setName("INIT VOICE");
+    for (const auto *id : {"op1.release", "op2.release", "op3.release", "op4.release"})
+        init.set(id, 15);
+    std::vector<Patch> mostlyDamaged(32, Patch(device));
+    CHECK(throws<Error>([&] { filledWithFirst(mostlyDamaged); }));
+    CHECK(throws<Error>([&] { filledWithFirst({}); }));
+    mostlyDamaged[0] = init;
+    const auto filled = filledWithFirst(mostlyDamaged);
+    CHECK(filled.size() == 32 && differences(filled[31], init).empty());
+    synth.memoryProtect = true;
+    bank = writeBank(driver, sender, inbox, 0, filled, Millis(300));
+    CHECK(bank.error.find("Memory Protect") != std::string::npos && synth.bankDump.empty());
+    synth.memoryProtect = false;
+    bank = writeBank(driver, sender, inbox, 0, filled, Millis(300));
+    CHECK(bank.error.empty() && bank.bank.size() == 32 && differences(bank.bank[31], init).empty());
+    CHECK(synth.bankDump == FakeTx81z::packBank(filled, 2));
 
     // The timeout counts from the last data, as a bank may take longer than that.
     struct SlowSynth : MidiTransport {

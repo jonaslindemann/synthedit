@@ -87,6 +87,22 @@ private:
     std::deque<Bytes> complete_;
 };
 
+// Bytes that differ between two patches, as "block[offset]: old -> new".
+inline std::vector<std::string> differences(const Patch &a, const Patch &b)
+{
+    std::vector<std::string> out;
+    for (const auto &def : a.device().blocks)
+    {
+        const auto &x = a.block(def.id);
+        const auto &y = b.block(def.id);
+        for (std::size_t i = 0; i < x.size(); ++i)
+            if (x[i] != y[i])
+                out.push_back(def.id + "[" + std::to_string(i) + "]: " + std::to_string(x[i]) + " -> " +
+                              std::to_string(y[i]));
+    }
+    return out;
+}
+
 struct FetchResult {
     std::optional<Patch> patch;
     std::vector<Patch> bank;   // instead of patch, when a bank was requested
@@ -121,10 +137,12 @@ inline FetchResult fetchDump(std::vector<Bytes> requests, DumpReceiver &receiver
     for (auto &m : requests)
         sender.enqueue(std::move(m));
 
-    const auto start = Clock::now();
+    auto start = Clock::now();
     while (Clock::now() < std::max(start, inbox.lastData()) + timeout)
     {
         sender.pump(Clock::now());
+        if (sender.pending() > 0) // a long message before this may still be on its way
+            start = Clock::now();
         const auto m = inbox.waitPop(Millis(5));
         if (!m)
             continue;
@@ -167,6 +185,33 @@ inline FetchResult fetchBank(const SynthDriver &driver, PacedSender &sender, Sys
     if (requests.empty())
         throw std::invalid_argument("this bank cannot be read in one go");
     return fetchDump(std::move(requests), *driver.makeBankReceiver(), sender, inbox, timeout);
+}
+
+// Replaces all stored voices of a bank, then reads it back and compares.
+inline FetchResult writeBank(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox, std::size_t bank,
+                             const std::vector<Patch> &voices, Millis timeout)
+{
+    for (auto &m : driver.encodeBank(bank, voices))
+        sender.enqueue(std::move(m), {}, Millis(500)); // time to store it
+    auto r = fetchBank(driver, sender, inbox, bank, timeout);
+    if (!r.error.empty())
+        return r;
+    for (std::size_t i = 0; i < voices.size(); ++i)
+        if (i >= r.bank.size() || !differences(voices[i], r.bank[i]).empty())
+        {
+            r.error = "the synth did not take the whole bank; a part may have been replaced. " + driver.bankWriteHint();
+            r.bank.clear();
+            break;
+        }
+    return r;
+}
+
+// A bank with the first voice in every place. Refuses to spread a damaged voice.
+inline std::vector<Patch> filledWithFirst(const std::vector<Patch> &bank)
+{
+    if (bank.empty() || countOutOfRange(bank.front()) > 0)
+        throw std::runtime_error("the first voice of the bank is damaged and cannot be used to initialize it");
+    return std::vector<Patch>(bank.size(), bank.front());
 }
 
 // Loads a stored voice into the edit buffer and reads it. If that fails, the edit
@@ -296,22 +341,6 @@ inline int parseDisplayValue(const ParameterDef &p, std::string_view text)
         shown > p.max + p.displayOffset)
         throw std::invalid_argument(p.id + " must be a number from " + p.display(p.min) + " to " + p.display(p.max));
     return shown - p.displayOffset;
-}
-
-// Bytes that differ between two patches, as "block[offset]: old -> new".
-inline std::vector<std::string> differences(const Patch &a, const Patch &b)
-{
-    std::vector<std::string> out;
-    for (const auto &def : a.device().blocks)
-    {
-        const auto &x = a.block(def.id);
-        const auto &y = b.block(def.id);
-        for (std::size_t i = 0; i < x.size(); ++i)
-            if (x[i] != y[i])
-                out.push_back(def.id + "[" + std::to_string(i) + "]: " + std::to_string(x[i]) + " -> " +
-                              std::to_string(y[i]));
-    }
-    return out;
 }
 
 } // namespace synth

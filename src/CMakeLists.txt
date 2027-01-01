@@ -7,7 +7,7 @@ target_link_libraries(synthcore INTERFACE nlohmann_json::nlohmann_json)
 if(WIN32)
   find_package(libremidi CONFIG REQUIRED)
   add_library(synthmidi INTERFACE)
-  target_link_libraries(synthmidi INTERFACE synthcore libremidi)
+  target_link_libraries(synthmidi INTERFACE synthcore libremidi winmm)
   add_subdirectory(cli)
 endif()
 

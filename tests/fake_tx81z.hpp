@@ -25,6 +25,8 @@ struct FakeTx81z : MidiTransport {
     } mode = Mode::Play;
     std::array<int, 128> table{};          // what each program change selects
     std::array<std::uint8_t, 27> system{}; // [3]: program changes off, common, individual
+    Bytes bankDump;                        // bank I, once it has been written
+    bool memoryProtect = false;            // turns itself on after a bank has been received
     bool tableLocked = false, ignoresProgramChanges = false;
     int answersLeft = 1000; // then it goes silent
     bool silent = false, corrupt = false, acedOnly = false;
@@ -78,7 +80,7 @@ struct FakeTx81z : MidiTransport {
                 std::vector<Patch> voices;
                 for (int i = 0; i < 32; ++i)
                     voices.push_back(stored(i));
-                dump = {packBank(voices, channel_)};
+                dump = {bankDump.empty() ? packBank(voices, channel_) : bankDump};
             }
             else if (tag.back() == '0')
                 dump = {settings(tag, {system.begin(), system.end()})};
@@ -102,6 +104,12 @@ struct FakeTx81z : MidiTransport {
                     inbox.push(std::span(message).subspan(i, std::min<std::size_t>(16, message.size() - i)));
                     inbox.push(Bytes{0xFE});
                 }
+        }
+        else if (m.size() == 4104 && m[3] == 0x04)
+        {
+            if (!memoryProtect)
+                bankDump.assign(m.begin(), m.end());
+            memoryProtect = true;
         }
         else if (m.size() == 41) // ACED dump
             patch.setBlock("aced", m.subspan(16, 23)), mode = Mode::Play;

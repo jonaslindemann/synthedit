@@ -123,6 +123,17 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
                                                 : Answer::Cancel;
     };
 
+    askToInitialize = [this](const QString &question) {
+        QMessageBox box(QMessageBox::Warning, tr("Initialize bank"), question, QMessageBox::Cancel, this);
+        auto *save = box.addButton(tr("Save old bank first..."), QMessageBox::AcceptRole);
+        auto *replace = box.addButton(tr("Initialize"), QMessageBox::DestructiveRole);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        return box.clickedButton() == save      ? Answer::Save
+               : box.clickedButton() == replace ? Answer::Discard
+                                                : Answer::Cancel;
+    };
+
     worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
     connect(worker_, &MidiWorker::voiceRead, this,
@@ -142,10 +153,23 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
                 showBank(std::move(*voices), dump, tr("Bank %1").arg(QString::fromStdString(bank.name)),
                          QString::fromStdString(bank.id));
                 bankFromSynth_ = true;
+                bankIndex_ = static_cast<std::size_t>(bank_->currentIndex());
+                bankConnection_ = reading_;
                 message_->setText(tr("Read the bank. Click a voice to load it; this replaces the voice in the synth's "
                                      "edit buffer, not a stored one."));
                 // A synth that was just connected need not have the window's voice.
                 setState(false, live_ && !newConnection);
+            });
+    connect(worker_, &MidiWorker::bankWritten, this,
+            [this](const std::shared_ptr<std::vector<Patch>> &voices, const QByteArray &dump) {
+                showBank(std::move(*voices), dump, bankName_, QString::fromStdString(device_->banks[bankIndex_].id));
+                bankFromSynth_ = true;
+                message_->setText(
+                    tr("Initialized the bank: all its voices are now \"%1\". Use Read voice or Send voice "
+                       "to continue editing.")
+                        .arg(displayName(bankVoices_.front())));
+                // The synth may have reloaded its edit buffer.
+                setState(false, false);
             });
     connect(worker_, &MidiWorker::failed, this, &MainWindow::showFailure);
     thread_.start();
@@ -260,6 +284,11 @@ void MainWindow::buildBankPanel()
     auto *save = new QPushButton(tr("Save &bank as..."));
     layout->addWidget(save);
     connect(save, &QPushButton::clicked, this, &MainWindow::saveBankAs);
+    initBank_ = new QPushButton(tr("&Initialize bank..."));
+    initBank_->setObjectName("initBank");
+    initBank_->setToolTip(tr("Replaces all voices of the bank on the synth with the first one"));
+    layout->addWidget(initBank_);
+    connect(initBank_, &QPushButton::clicked, this, &MainWindow::initializeBank);
     const auto load = [this](QListWidgetItem *item) { loadBankVoice(bankList_->row(item)); };
     connect(bankList_, &QListWidget::itemClicked, this, load);
     connect(bankList_, &QListWidget::itemActivated, this, load); // Enter
@@ -467,6 +496,7 @@ void MainWindow::readBank()
         return;
     setState(true, live_);
     message_->setText(tr("Reading the bank..."));
+    reading_ = connection();
     QMetaObject::invokeMethod(worker_,
                               [w = worker_, c = connection(), bank = static_cast<std::size_t>(bank_->currentIndex())] {
                                   w->readBank(c, bank);
@@ -480,6 +510,7 @@ void MainWindow::showBank(std::vector<Patch> voices, const QByteArray &dump, con
     bankDump_ = dump;
     bankName_ = name;
     bankFromSynth_ = false;
+    initBank_->setEnabled(false);
     bankList_->clear();
     for (std::size_t i = 0; i < bankVoices_.size(); ++i)
         bankList_->addItem(prefix + QString("%1  ").arg(i + 1, 2, 10, QChar('0')) + displayName(bankVoices_[i]));
@@ -554,6 +585,7 @@ void MainWindow::setState(bool busy, bool live)
     read_->setEnabled(!busy);
     selectBar_->setEnabled(!busy);
     bankPanel_->widget()->setEnabled(!busy);
+    initBank_->setEnabled(bankFromSynth_);
     save_->setEnabled(voice);
     saveAs_->setEnabled(voice);
     menuBar()->setEnabled(!busy);
@@ -670,15 +702,43 @@ bool MainWindow::saveFile(const QString &path)
     return true;
 }
 
-void MainWindow::saveBankAs()
+void MainWindow::initializeBank()
+{
+    // Never overwrite a bank that has not been shown.
+    if (!(connection() == bankConnection_))
+    {
+        message_->setText(tr("The MIDI ports or channel have changed. Read the bank again first."));
+        return;
+    }
+    std::vector<Patch> voices;
+    try
+    {
+        voices = filledWithFirst(bankVoices_);
+    } catch (const std::exception &e)
+    {
+        message_->setText(tr("Cannot initialize the bank: %1.").arg(QString::fromStdString(e.what())));
+        return;
+    }
+    const auto answer = askToInitialize(
+        tr("Replace all %1 voices stored in the synth's bank %2 with its first voice, \"%3\"? This cannot be undone.")
+            .arg(voices.size())
+            .arg(QString::fromStdString(device_->banks[bankIndex_].name), displayName(voices.front())));
+    if (answer == Answer::Cancel || (answer == Answer::Save && !saveBankAs()))
+        return;
+    setState(true, live_);
+    message_->setText(tr("Initializing the bank..."));
+    QMetaObject::invokeMethod(
+        worker_, [w = worker_, c = connection(), bank = bankIndex_, voices] { w->writeBank(c, bank, voices); });
+}
+
+bool MainWindow::saveBankAs()
 {
     auto name = bankName_;
     if (name.endsWith(".syx", Qt::CaseInsensitive))
         name.chop(4);
     const auto path = QFileDialog::getSaveFileName(this, tr("Save bank"), suggestedFile(directory_, name, tr("bank")),
                                                    tr("SysEx files (*.syx);;All files (*)"));
-    if (!path.isEmpty())
-        saveBankFile(path);
+    return !path.isEmpty() && saveBankFile(path);
 }
 
 // Writes the bank exactly as it was read, including data this program does not know.

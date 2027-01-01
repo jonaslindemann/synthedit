@@ -4,6 +4,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <atomic>
 #include <fstream>
 #include <mutex>
 
@@ -19,6 +20,7 @@ class TestUi : public QObject {
     std::unique_ptr<MainWindow> window_;
     int asked_ = 0;
     MainWindow::Answer answer_{};
+    std::atomic<bool> firstVoiceDamaged_{false};
     std::mutex mutex_;
     std::vector<Bytes> played_; // short messages the synth received
 
@@ -135,6 +137,18 @@ private slots:
             synth->patch.set("op1.level", 90);
             synth->patch.set("op1.waveform", 4);
             synth->patch.set("algorithm", 4);
+            if (QString(QTest::currentTestFunction()) == "initializesBank")
+            {
+                Patch first(d), second(d);
+                first.setName("INIT VOICE");
+                second.setName("SECOND");
+                if (!firstVoiceDamaged_)
+                    for (const auto *id : {"op1.release", "op2.release", "op3.release", "op4.release"})
+                        first.set(id, 15);
+                std::vector<Patch> bank(32, second);
+                bank[0] = first;
+                synth->bankDump = FakeTx81z::packBank(bank, 2);
+            }
             return synth;
         };
         window_ = std::make_unique<MainWindow>(
@@ -498,6 +512,65 @@ private slots:
         readBank();
         QCOMPARE(voice(), "I4");
         QVERIFY(!find<NoteKeyboard>("keyboard")->isEnabled());
+    }
+
+    void initializesBank()
+    {
+        auto *list = find<QListWidget>("bankVoices");
+        auto *init = find<QPushButton>("initBank");
+        auto *readBank = find<QPushButton>("readBank");
+        QString question;
+        answer_ = MainWindow::Answer::Cancel;
+        window_->askToInitialize = [&](const QString &q) {
+            question = q;
+            ++asked_;
+            return answer_;
+        };
+        const auto click = [&](QPushButton *button) {
+            button->click();
+            QTRY_VERIFY_WITH_TIMEOUT(readBank->isEnabled(), 8000);
+        };
+        QVERIFY(!init->isEnabled());
+        firstVoiceDamaged_ = true;
+        click(readBank);
+        QVERIFY(init->isEnabled());
+        click(init);
+        QCOMPARE(asked_, 0);
+        QVERIFY(message().contains("damaged"));
+
+        firstVoiceDamaged_ = false;
+        choose("Silent"); // drop the connection to get a new simulated synth
+        click(init);
+        QVERIFY(message().contains("Read the bank again"));
+        click(readBank); // fails, so the list is still the other synth's
+        click(init);
+        QVERIFY(message().contains("Read the bank again"));
+        QCOMPARE(asked_, 0);
+        choose("Synth");
+        click(readBank);
+        QCOMPARE(list->item(5)->text(), "I06  SECOND");
+
+        click(init); // cancelled
+        QCOMPARE(asked_, 1);
+        QVERIFY(question.contains("32") && question.contains("INIT VOICE"));
+        click(readBank);
+        QCOMPARE(list->item(5)->text(), "I06  SECOND");
+
+        answer_ = MainWindow::Answer::Discard;
+        click(init);
+        QVERIFY(message().startsWith("Initialized the bank"));
+        QCOMPARE(list->count(), 32);
+        QCOMPARE(list->item(31)->text(), "I32  INIT VOICE");
+        click(readBank);
+        QCOMPARE(list->item(5)->text(), "I06  INIT VOICE");
+        QVERIFY(init->isEnabled());
+
+        // The synth protects its memory after that. And files cannot be initialized.
+        QTemporaryDir dir;
+        const auto path = dir.filePath("bank.syx");
+        QVERIFY(window_->saveBankFile(path));
+        QVERIFY(window_->openFile(path));
+        QVERIFY(!init->isEnabled());
     }
 
     void playsComputerKeyboard()

@@ -4,6 +4,18 @@
 
 using namespace synth;
 
+namespace {
+
+QByteArray joined(const std::vector<Bytes> &messages)
+{
+    QByteArray all;
+    for (const auto &m : messages)
+        all.append(reinterpret_cast<const char *>(m.data()), static_cast<qsizetype>(m.size()));
+    return all;
+}
+
+} // namespace
+
 MidiWorker::MidiWorker(DriverFactory makeDriver, MidiBackend backend, Millis timeout)
     : makeDriver_(std::move(makeDriver)), backend_(std::move(backend)), timeout_(timeout), timer_(this)
 {
@@ -76,10 +88,27 @@ void MidiWorker::readBank(const Connection &connection, std::size_t bank)
         auto r = fetchBank(*driver_, *sender_, inbox_, bank, timeout_);
         if (!check(r))
             return;
-        QByteArray dump;
-        for (const auto &m : r.dump)
-            dump.append(reinterpret_cast<const char *>(m.data()), static_cast<qsizetype>(m.size()));
-        emit bankRead(std::make_shared<std::vector<Patch>>(std::move(r.bank)), dump, newConnection);
+        emit bankRead(std::make_shared<std::vector<Patch>>(std::move(r.bank)), joined(r.dump), newConnection);
+    } catch (const std::exception &e)
+    {
+        disconnectPorts();
+        emit failed(QString::fromStdString(e.what()));
+    }
+}
+
+void MidiWorker::writeBank(const Connection &connection, std::size_t bank, const std::vector<Patch> &voices)
+{
+    try
+    {
+        connectPorts(connection);
+        auto r = synth::writeBank(*driver_, *sender_, inbox_, bank, voices, timeout_);
+        if (r.error.empty())
+            emit bankWritten(std::make_shared<std::vector<Patch>>(std::move(r.bank)), joined(r.dump));
+        else if (r.error == "timed out")
+            emit failed(tr("The bank was sent, but the synth did not answer afterwards. Read the bank again to see "
+                           "what it holds."));
+        else
+            emit failed(tr("Writing the bank failed: %1").arg(QString::fromStdString(r.error)));
     } catch (const std::exception &e)
     {
         disconnectPorts();

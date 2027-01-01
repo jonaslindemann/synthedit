@@ -336,6 +336,10 @@ public:
     // Asks for all voices of a bank at once. Empty if the synth cannot do that.
     virtual std::vector<Bytes> requestBank(std::size_t bank) const = 0;
     virtual std::unique_ptr<DumpReceiver> makeBankReceiver() const = 0;
+    // Replaces all stored voices of a bank; there must be as many as it holds.
+    virtual std::vector<Bytes> encodeBank(std::size_t bank, const std::vector<Patch> &voices) const = 0;
+    // What the user should check on the synth if it does not take a bank.
+    virtual std::string bankWriteHint() const = 0;
     virtual std::vector<Bytes> encodeEditBuffer(const Patch &) const = 0;
     virtual Bytes encodeParameterChange(const Patch &, const ParameterDef &) const = 0;
     // current: the edit buffer, which the selected voice will replace.
