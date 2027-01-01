@@ -39,6 +39,11 @@ int main(int argc, char **argv)
     for (const auto &p : device->parameters)
         CHECK(used.emplace(p.block, p.offset).second);
 
+    // The factory names must fit in a voice.
+    for (const auto &b : device->banks)
+        for (const auto &name : b.voices)
+            CHECK(!name.empty() && name.size() <= device->patchName.length);
+
     Patch patch(device);
     patch.setName("LatelyTest");
     patch.set("op1.level", 99);

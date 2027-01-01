@@ -407,7 +407,7 @@ private slots:
         auto *load = find<QPushButton>("load");
         const auto choose = [&](int bank, int number) {
             find<QComboBox>("bank")->setCurrentIndex(bank);
-            find<QSpinBox>("number")->setValue(number);
+            find<QComboBox>("number")->setCurrentIndex(number - 1);
             load->click();
             QVERIFY(!load->isEnabled());
             QTRY_VERIFY_WITH_TIMEOUT(load->isEnabled(), 8000);
@@ -647,7 +647,7 @@ private slots:
         QCOMPARE(voice(), "Seven");
         QCOMPARE(list->currentRow(), 6);
         // So does the other way to select it.
-        find<QSpinBox>("number")->setValue(8);
+        find<QComboBox>("number")->setCurrentIndex(7);
         press("load");
         QCOMPARE(level->value(), 80);
 
@@ -663,7 +663,7 @@ private slots:
 
         // A voice from elsewhere can be put in the list.
         find<QComboBox>("bank")->setCurrentIndex(1);
-        find<QSpinBox>("number")->setValue(5);
+        find<QComboBox>("number")->setCurrentIndex(4);
         press("load");
         QCOMPARE(voice(), "A5");
         QCOMPARE(list->currentRow(), -1);
@@ -750,6 +750,87 @@ private slots:
         QCOMPARE(list->item(11)->text(), "12  A5");
         QVERIFY(window_->close());
         QCOMPARE(askedBank, 5);
+        QCOMPARE(asked_, 0);
+    }
+
+    void loadsPresetsIntoBank()
+    {
+        auto *list = find<QListWidget>("bankVoices");
+        auto *into = find<QPushButton>("loadInto");
+        auto *level = control<QSpinBox>("op1.level");
+        const auto press = [&](const char *button) {
+            QVERIFY(find<QPushButton>(button)->isEnabled());
+            find<QPushButton>(button)->click();
+            QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 9000);
+        };
+        const auto source = [&](int bank, int number) {
+            find<QComboBox>("bank")->setCurrentIndex(bank);
+            find<QComboBox>("number")->setCurrentIndex(number - 1);
+        };
+        // Presets are listed by name, and bank I once it has been read.
+        auto *number = find<QComboBox>("number");
+        source(4, 32);
+        QCOMPARE(number->count(), 32);
+        QCOMPARE(number->currentText(), "32  Efem Toms");
+        source(0, 7);
+        QCOMPARE(number->currentText(), "07");
+        press("readBank");
+        QCOMPARE(number->currentText(), "07  I7");
+        QVERIFY(!into->isEnabled()); // nothing selected
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(6)).center());
+        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
+        QCOMPARE(into->text().remove('&'), "Load into I07");
+        rename("Mine");
+        QCOMPARE(number->currentText(), "07  Mine");
+        undo()->trigger();
+
+        level->setValue(50);
+        source(2, 9);
+        press("loadInto");
+        QCOMPARE(voice(), "B9");
+        QCOMPARE(list->item(6)->text(), "I07  B9 *");
+        QCOMPARE(list->currentRow(), 6);
+        QVERIFY(message().startsWith("Loaded voice B09 into I07"));
+        QVERIFY(find<NoteKeyboard>("keyboard")->isEnabled());
+        if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+            QVERIFY(window_->grab().save(shot + "into.png"));
+        undo()->trigger();
+        QCOMPARE(list->item(6)->text(), "I07  I7 *");
+        QCOMPARE(level->value(), 50);
+        read(); // the synth followed
+        QCOMPARE(list->currentRow(), 6);
+        QCOMPARE(level->value(), 50);
+
+        // Edited further and stored.
+        press("loadInto");
+        level->setValue(51);
+        press("writeBank");
+        QVERIFY(message().startsWith("The changed voices are now stored"));
+        source(0, 3);
+        press("readBank");
+        QCOMPARE(list->item(6)->text(), "I07  B9");
+        QCOMPARE(level->value(), 51);
+
+        // From the same bank: the version in the list, without the synth.
+        into->click();
+        QVERIFY(find<QPushButton>("read")->isEnabled());
+        QCOMPARE(list->item(6)->text(), "I07  I3 *");
+        QCOMPARE(list->item(2)->text(), "I03  I3");
+        read();
+        QCOMPARE(voice(), "I3");
+        QCOMPARE(list->currentRow(), 6);
+
+        // A failure leaves the voice alone, and the next load is an ordinary one.
+        choose("Silent");
+        source(1, 1);
+        press("loadInto");
+        QVERIFY(message().contains("No answer"));
+        QCOMPARE(list->item(6)->text(), "I07  I3 *");
+        choose("Synth");
+        press("load");
+        QCOMPARE(voice(), "A1");
+        QCOMPARE(list->item(6)->text(), "I07  I3 *");
+        QVERIFY(!into->isEnabled());
         QCOMPARE(asked_, 0);
     }
 

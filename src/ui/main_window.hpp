@@ -68,8 +68,10 @@ private:
     QLabel *message_;
     QWidget *selectBar_;
     QComboBox *bank_;
-    QSpinBox *number_;
+    QComboBox *number_; // the stored voices of that bank
     QPushButton *readBank_;
+    QPushButton *loadInto_;
+    bool loadingInto_ = false; // the voice being loaded goes into the selected place in the bank
     QDockWidget *bankPanel_;
     QListWidget *bankList_;
     // Edits to a voice from the bank go into bankVoices_ at once. They reach the synth's
@@ -118,6 +120,10 @@ private:
     void readVoice();
     void sendVoice(const QString &doneMessage = {});
     void selectVoice();
+    void loadIntoSelected();
+    void requestStoredVoice();
+    void showPatch();
+    QString place(const QString &bank, int row) const;
     void readBank();
     void showBank(std::vector<synth::Patch> voices, const QByteArray &dump, const QString &name, const QString &prefix);
     void loadBankVoice(int row);
@@ -125,6 +131,7 @@ private:
     bool setHome(int row);
     void updateBankVoice(int row);
     void updateBankPanel();
+    void updateVoiceNames();
     void keepEditInBank();
     void storeVoice();
     void revertVoice();

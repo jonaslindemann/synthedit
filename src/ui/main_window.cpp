@@ -94,11 +94,13 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     setCentralWidget(central);
     buildBankPanel();
 
-    connect(&editor_, &PatchEditor::loaded, this, [this] {
-        const auto &patch = *editor_.patch();
-        name_->setText(QString::fromStdString(patch.name()));
-        for (std::size_t i = 0; i < widgets_.size(); ++i)
-            widgets_[i]->setValue(patch.get(device_->parameters[i]));
+    connect(&editor_, &PatchEditor::loaded, this, &MainWindow::showPatch);
+    connect(&editor_, &PatchEditor::replaced, this, [this] {
+        showPatch();
+        keepEditInBank();
+        updateTitle();
+        if (live_)
+            QMetaObject::invokeMethod(worker_, [w = worker_, patch = *editor_.patch()] { w->queueVoice(patch); });
     });
     connect(&editor_, &PatchEditor::valueChanged, this, [this](int index, int raw) {
         widgets_[static_cast<std::size_t>(index)]->setValue(raw);
@@ -173,9 +175,17 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     connect(worker_, &MidiWorker::voiceRead, this,
             [this](const std::shared_ptr<Patch> &patch) { onVoiceRead(*patch); });
     connect(worker_, &MidiWorker::voiceSelected, this, [this](const std::shared_ptr<Patch> &patch) {
-        showVoice(*patch, tr("Loaded voice %1%2.")
-                              .arg(QString::fromStdString(device_->banks[bank_->currentIndex()].id))
-                              .arg(number_->value(), 2, 10, QChar('0')));
+        const auto from =
+            place(QString::fromStdString(device_->banks[bank_->currentIndex()].id), number_->currentIndex());
+        if (!std::exchange(loadingInto_, false))
+        {
+            showVoice(*patch, tr("Loaded voice %1.").arg(from));
+            return;
+        }
+        editor_.replace(*patch, tr("Load %1").arg(from));
+        message_->setText(
+            tr("Loaded voice %1 into %2. Undo brings back the old voice.").arg(from, place(bankPrefix_, home_)));
+        setState(false, true);
     });
     connect(worker_, &MidiWorker::voiceSent, this, [this] {
         message_->setText(sentMessage_.isEmpty()
@@ -300,14 +310,21 @@ QWidget *MainWindow::buildSelectBar()
     layout->setContentsMargins(0, 0, 0, 0);
     bank_ = new QComboBox;
     bank_->setObjectName("bank");
-    number_ = new QSpinBox;
+    number_ = new QComboBox;
+    number_->setMinimumContentsLength(14);
+    number_->setMaxVisibleItems(16);
     number_->setObjectName("number");
     readBank_ = new QPushButton(tr("Read ban&k"));
     readBank_->setObjectName("readBank");
     const auto fitRange = [this](int bank) {
         if (bank < 0)
             return;
-        number_->setRange(1, device_->banks[static_cast<std::size_t>(bank)].size);
+        const int voice = std::max(number_->currentIndex(), 0);
+        number_->clear();
+        for (int i = 0; i < device_->banks[static_cast<std::size_t>(bank)].size; ++i)
+            number_->addItem(QString());
+        number_->setCurrentIndex(std::min(voice, number_->count() - 1));
+        updateVoiceNames();
         const bool readable = !makeDriver_(0)->requestBank(static_cast<std::size_t>(bank)).empty();
         readBank_->setEnabled(readable);
         readBank_->setToolTip(readable ? tr("Reads all voices of this bank, to browse them or save them to a file")
@@ -325,9 +342,13 @@ QWidget *MainWindow::buildSelectBar()
     load->setToolTip(tr("Selects this voice on the synth and reads it"));
     connect(load, &QPushButton::clicked, this, &MainWindow::selectVoice);
     connect(readBank_, &QPushButton::clicked, this, &MainWindow::readBank);
+    loadInto_ = new QPushButton(tr("Load &into list"));
+    loadInto_->setObjectName("loadInto");
+    connect(loadInto_, &QPushButton::clicked, this, &MainWindow::loadIntoSelected);
     for (QWidget *w :
          {static_cast<QWidget *>(bankLabel), static_cast<QWidget *>(bank_), static_cast<QWidget *>(numberLabel),
-          static_cast<QWidget *>(number_), static_cast<QWidget *>(load), static_cast<QWidget *>(readBank_)})
+          static_cast<QWidget *>(number_), static_cast<QWidget *>(load), static_cast<QWidget *>(loadInto_),
+          static_cast<QWidget *>(readBank_)})
         layout->addWidget(w);
     selectBar_->setVisible(!device_->banks.empty());
     return selectBar_;
@@ -485,7 +506,8 @@ void MainWindow::loadSettings(const QSettings &settings)
     channel_->setValue(settings.value("midi/channel", 0).toInt() + 1);
     if (const int bank = settings.value("voice/bank", 0).toInt(); bank >= 0 && bank < bank_->count())
         bank_->setCurrentIndex(bank);
-    number_->setValue(settings.value("voice/number", 1).toInt());
+    if (const int voice = settings.value("voice/number", 1).toInt(); voice >= 1 && voice <= number_->count())
+        number_->setCurrentIndex(voice - 1);
     directory_ = settings.value("files/directory", directory_).toString();
     octave_->setValue(settings.value("keyboard/octave", octave_->value()).toInt());
     keyboardOn_->setChecked(settings.value("keyboard/on", true).toBool());
@@ -498,7 +520,7 @@ void MainWindow::saveSettings(QSettings &settings) const
     settings.setValue("midi/out", out_->currentText());
     settings.setValue("midi/channel", channel_->value() - 1);
     settings.setValue("voice/bank", bank_->currentIndex());
-    settings.setValue("voice/number", number_->value());
+    settings.setValue("voice/number", number_->currentIndex() + 1);
     settings.setValue("files/directory", directory_);
     settings.setValue("keyboard/octave", octave_->value());
     settings.setValue("keyboard/on", keyboardOn_->isChecked());
@@ -560,17 +582,39 @@ void MainWindow::selectVoice()
     if (sameBankOnSynth(static_cast<std::size_t>(bank_->currentIndex()), connection()))
     {
         bankPanel_->show();
-        loadBankVoice(number_->value() - 1);
+        loadBankVoice(number_->currentIndex());
         return;
     }
     // Ask first: this replaces the synth's copy of the voice as well.
-    if (!checkPorts() || !mayDiscardChanges())
+    if (checkPorts() && mayDiscardChanges())
+        requestStoredVoice();
+}
+
+// Replaces the voice selected in the bank list with a stored one, such as a preset.
+void MainWindow::loadIntoSelected()
+{
+    const int from = number_->currentIndex();
+    if (sameBankOnSynth(static_cast<std::size_t>(bank_->currentIndex()), connection()))
+    {
+        // The list has it already, perhaps with changes.
+        editor_.replace(bankVoices_[static_cast<std::size_t>(from)], tr("Load %1").arg(place(bankPrefix_, from)));
+        message_->setText(tr("Loaded voice %1 into %2. Undo brings back the old voice.")
+                              .arg(place(bankPrefix_, from), place(bankPrefix_, home_)));
         return;
+    }
+    if (!checkPorts())
+        return;
+    loadingInto_ = true;
+    requestStoredVoice();
+}
+
+void MainWindow::requestStoredVoice()
+{
     setState(true, live_);
     message_->setText(tr("Loading the voice..."));
     QMetaObject::invokeMethod(worker_,
                               [w = worker_, c = connection(), bank = static_cast<std::size_t>(bank_->currentIndex()),
-                               number = number_->value() - 1] { w->selectVoice(c, bank, number); });
+                               number = number_->currentIndex()] { w->selectVoice(c, bank, number); });
 }
 
 void MainWindow::readBank()
@@ -631,6 +675,20 @@ void MainWindow::loadBankVoice(int row)
     }
 }
 
+void MainWindow::showPatch()
+{
+    const auto &patch = *editor_.patch();
+    name_->setText(QString::fromStdString(patch.name()));
+    for (std::size_t i = 0; i < widgets_.size(); ++i)
+        widgets_[i]->setValue(patch.get(device_->parameters[i]));
+}
+
+// As on the synth's display, e.g. I07.
+QString MainWindow::place(const QString &bank, int row) const
+{
+    return bank + QString("%1").arg(row + 1, 2, 10, QChar('0'));
+}
+
 // Takes over a voice that the synth has in its edit buffer.
 void MainWindow::showVoice(const Patch &patch, const QString &message)
 {
@@ -665,6 +723,7 @@ void MainWindow::showFailure(const QString &message)
 {
     afterWrite_ = {};
     replacing_.reset();
+    loadingInto_ = false;
     auto text = std::exchange(sentMessage_, {}); // what went well before this
     text += (text.isEmpty() ? "" : " ") + message;
     message_->setText(editor_.patch() ? text + ' ' + tr("Changes are not sent to the synth.") : text);
@@ -999,15 +1058,35 @@ void MainWindow::updateBankVoice(int row)
     const auto i = static_cast<std::size_t>(row);
     bankChanged_[i] = !differences(bankVoices_[i], bankStored_[i]).empty();
     auto *item = bankList_->item(row);
-    item->setText(bankPrefix_ + QString("%1  ").arg(row + 1, 2, 10, QChar('0')) + displayName(bankVoices_[i]) +
-                  (bankChanged_[i] ? " *" : ""));
+    item->setText(place(bankPrefix_, row) + "  " + displayName(bankVoices_[i]) + (bankChanged_[i] ? " *" : ""));
     auto font = bankList_->font();
     font.setBold(bankChanged_[i]);
     item->setFont(font);
 }
 
+// The list of stored voices. Names of changeable ones are known once the bank was read.
+void MainWindow::updateVoiceNames()
+{
+    const auto bank = static_cast<std::size_t>(bank_->currentIndex());
+    const auto &fixed = device_->banks[bank].voices;
+    const bool read = bankFromSynth_ && bankIndex_ == bank;
+    for (int row = 0; row < number_->count(); ++row)
+    {
+        const auto i = static_cast<std::size_t>(row);
+        auto text = place({}, row);
+        if (!fixed.empty())
+            text += "  " + QString::fromStdString(fixed[i]);
+        else if (read && i < bankVoices_.size())
+            text += "  " + displayName(bankVoices_[i]);
+        if (number_->itemText(row) != text)
+            number_->setItemText(row, text);
+    }
+}
+
 void MainWindow::updateBankPanel()
 {
+    if (bank_->currentIndex() >= 0)
+        updateVoiceNames();
     const auto changes = std::count(bankChanged_.begin(), bankChanged_.end(), true);
     bankPanel_->setWindowTitle(changes == 0 ? bankName_ : tr("%1 - %2 changed").arg(bankName_).arg(changes));
     storeVoice_->setEnabled(editor_.patch() && !bankVoices_.empty());
@@ -1017,6 +1096,10 @@ void MainWindow::updateBankPanel()
                                           : tr("Replaces all voices in the synth's memory with these. Only possible "
                                                "with as many voices as the synth's bank has."));
     initBank_->setEnabled(bankFromSynth_);
+    loadInto_->setEnabled(home_ >= 0);
+    loadInto_->setText(home_ >= 0 ? tr("Load &into %1").arg(place(bankPrefix_, home_)) : tr("Load &into list"));
+    loadInto_->setToolTip(home_ >= 0 ? tr("Replaces the voice selected in the bank list with this one")
+                                     : tr("Read or open a bank and click one of its voices first"));
 }
 
 void MainWindow::keepEditInBank()
@@ -1039,10 +1122,10 @@ void MainWindow::storeVoice()
     file_.clear();
     bankList_->setCurrentRow(row);
     keepEditInBank();
-    const auto place = bankPrefix_ + QString("%1").arg(row + 1, 2, 10, QChar('0'));
+    const auto where = place(bankPrefix_, row);
     message_->setText(bankFromSynth_
-                          ? tr("The voice is in the list at %1. Use Write bank to synth to store it.").arg(place)
-                          : tr("The voice is in the list at %1. Use Save bank as to save it.").arg(place));
+                          ? tr("The voice is in the list at %1. Use Write bank to synth to store it.").arg(where)
+                          : tr("The voice is in the list at %1. Use Save bank as to save it.").arg(where));
 }
 
 void MainWindow::revertVoice()

@@ -26,6 +26,7 @@ All are connected through WIDI Bluetooth MIDI adapters.
   real TX81Z.
 - Writing a bank file to the synth works on the real TX81Z from the UI; `tx81z_cli write`
   uses the same code but has not been run on it.
+- Loading presets into the bank list ("Load into") works on the real TX81Z.
 - Missing: SQLite librarian, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
@@ -61,7 +62,8 @@ depend only on `core`.
   - `midi_ports.hpp`: interface for listing and opening ports
 - `src/devices/`: one driver per protocol family, one JSON description per device
   - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED, VMEM, voice selection)
-  - `tx81z.json`: parameters and banks; operators use a template with instances
+  - `tx81z.json`: parameters, banks and preset names (all 128 as read
+    from the real synth; the manual misspells some); operators use a template with instances
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
   (input) and WinMM directly (output)
 - `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, write, set,
@@ -103,6 +105,8 @@ depend only on `core`.
 - Writing a bank overwrites stored voices: ask first, offer a backup, read back. The UI
   only overwrites a bank it has shown, on the connection it came from. Memory Protect
   (system setup byte 8) is never changed for the user.
+- "Load into I07" loads a stored voice, such as a preset, over the selected voice of the
+  bank list. It is an edit that can be undone.
 - Writing a bank file first reads the synth's bank, to offer a backup and to detect
   changes until it is overwritten. The list then becomes the synth's bank.
 - Renaming sends the whole voice, which is confirmed on hardware; name bytes as

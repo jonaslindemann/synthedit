@@ -66,6 +66,7 @@ struct BankDef {
     std::string id;   // as on the synth's display, e.g. "A"
     std::string name; // UI label
     int size = 0;
+    std::vector<std::string> voices; // names of fixed voices; empty if they can change
 };
 
 struct NameField {
@@ -99,7 +100,7 @@ public:
         for (const auto &b : j.at("blocks"))
             d.blocks.push_back({b.at("id"), b.at("size")});
         for (const auto &b : j.value("banks", nlohmann::json::array()))
-            d.banks.push_back({b.at("id"), b.at("name"), b.at("size")});
+            d.banks.push_back({b.at("id"), b.at("name"), b.at("size"), b.value("voices", std::vector<std::string>{})});
         const auto &n = j.at("patchName");
         d.patchName = {n.at("block"), n.at("offset"), n.at("length")};
 
@@ -148,6 +149,9 @@ private:
         for (const auto &p : parameters)
             if (p.size < 1 || p.size > 4 || p.min > p.max || p.offset + p.size > blockSize(p.block))
                 throw std::runtime_error("invalid parameter: " + p.id);
+        for (const auto &b : banks)
+            if (!b.voices.empty() && static_cast<int>(b.voices.size()) != b.size)
+                throw std::runtime_error("wrong number of voice names: " + b.id);
         if (patchName.offset + patchName.length > blockSize(patchName.block))
             throw std::runtime_error("invalid patch name field");
     }
