@@ -1,0 +1,74 @@
+{
+  "id": "yamaha.tx81z",
+  "manufacturer": "Yamaha",
+  "model": "TX81Z",
+  "driver": "yamaha4op",
+  "messageGapMs": 50,
+
+  "blocks": [
+    { "id": "vced", "size": 93 },
+    { "id": "aced", "size": 23 }
+  ],
+  "patchName": { "block": "vced", "offset": 77, "length": 10 },
+
+  "templates": [
+    {
+      "instances": [
+        { "id": "op4", "group": "Operator 4", "base": { "vced": 0,  "aced": 0 } },
+        { "id": "op2", "group": "Operator 2", "base": { "vced": 13, "aced": 5 } },
+        { "id": "op3", "group": "Operator 3", "base": { "vced": 26, "aced": 10 } },
+        { "id": "op1", "group": "Operator 1", "base": { "vced": 39, "aced": 15 }, "exclude": ["egShift"] }
+      ],
+      "parameters": [
+        { "id": "attack",       "name": "Attack Rate",        "block": "vced", "offset": 0,  "max": 31 },
+        { "id": "decay1",       "name": "Decay 1 Rate",       "block": "vced", "offset": 1,  "max": 31 },
+        { "id": "decay2",       "name": "Decay 2 Rate",       "block": "vced", "offset": 2,  "max": 31 },
+        { "id": "release",      "name": "Release Rate",       "block": "vced", "offset": 3,  "min": 1, "max": 15 },
+        { "id": "decay1Level",  "name": "Decay 1 Level",      "block": "vced", "offset": 4,  "max": 15 },
+        { "id": "levelScaling", "name": "Level Scaling",      "block": "vced", "offset": 5,  "max": 99 },
+        { "id": "rateScaling",  "name": "Rate Scaling",       "block": "vced", "offset": 6,  "max": 3 },
+        { "id": "egBiasSens",   "name": "EG Bias Sens",       "block": "vced", "offset": 7,  "max": 7 },
+        { "id": "ampMod",       "name": "Amp Mod Enable",     "block": "vced", "offset": 8,  "labels": ["Off", "On"] },
+        { "id": "velocity",     "name": "Velocity Sens",      "block": "vced", "offset": 9,  "max": 7 },
+        { "id": "level",        "name": "Output Level",       "block": "vced", "offset": 10, "max": 99 },
+        { "id": "ratio",        "name": "Frequency (coarse)", "block": "vced", "offset": 11, "max": 63 },
+        { "id": "detune",       "name": "Detune",             "block": "vced", "offset": 12, "max": 6, "displayOffset": -3 },
+        { "id": "fixed",        "name": "Frequency Mode",     "block": "aced", "offset": 0,  "labels": ["Ratio", "Fixed"] },
+        { "id": "fixedRange",   "name": "Fixed Range",        "block": "aced", "offset": 1,  "max": 7 },
+        { "id": "fine",         "name": "Frequency (fine)",   "block": "aced", "offset": 2,  "max": 15 },
+        { "id": "waveform",     "name": "Waveform",           "block": "aced", "offset": 3,  "labels": ["W1", "W2", "W3", "W4", "W5", "W6", "W7", "W8"] },
+        { "id": "egShift",      "name": "EG Shift",           "block": "aced", "offset": 4,  "labels": ["Off", "48 dB", "24 dB", "12 dB"] }
+      ]
+    }
+  ],
+
+  "parameters": [
+    { "id": "algorithm",       "name": "Algorithm",           "group": "Voice",       "block": "vced", "offset": 52, "max": 7, "displayOffset": 1 },
+    { "id": "feedback",        "name": "Feedback",            "group": "Voice",       "block": "vced", "offset": 53, "max": 7 },
+    { "id": "transpose",       "name": "Transpose",           "group": "Voice",       "block": "vced", "offset": 62, "max": 48, "displayOffset": -24 },
+    { "id": "monoMode",        "name": "Poly/Mono",           "group": "Voice",       "block": "vced", "offset": 63, "labels": ["Poly", "Mono"] },
+    { "id": "reverb",          "name": "Reverb Rate",         "group": "Voice",       "block": "aced", "offset": 20, "max": 7 },
+
+    { "id": "lfo.speed",       "name": "Speed",               "group": "LFO",         "block": "vced", "offset": 54, "max": 99 },
+    { "id": "lfo.delay",       "name": "Delay",               "group": "LFO",         "block": "vced", "offset": 55, "max": 99 },
+    { "id": "lfo.pitchDepth",  "name": "Pitch Mod Depth",     "group": "LFO",         "block": "vced", "offset": 56, "max": 99 },
+    { "id": "lfo.ampDepth",    "name": "Amp Mod Depth",       "group": "LFO",         "block": "vced", "offset": 57, "max": 99 },
+    { "id": "lfo.sync",        "name": "Key Sync",            "group": "LFO",         "block": "vced", "offset": 58, "labels": ["Off", "On"] },
+    { "id": "lfo.wave",        "name": "Wave",                "group": "LFO",         "block": "vced", "offset": 59, "labels": ["Saw Up", "Square", "Triangle", "S/H"] },
+    { "id": "lfo.pitchSens",   "name": "Pitch Mod Sens",      "group": "LFO",         "block": "vced", "offset": 60, "max": 7 },
+    { "id": "lfo.ampSens",     "name": "Amp Mod Sens",        "group": "LFO",         "block": "vced", "offset": 61, "max": 3 },
+
+    { "id": "bendRange",       "name": "Pitch Bend Range",    "group": "Controllers", "block": "vced", "offset": 64, "max": 12 },
+    { "id": "portaMode",       "name": "Portamento Mode",     "group": "Controllers", "block": "vced", "offset": 65, "labels": ["Full Time", "Fingered"] },
+    { "id": "portaTime",       "name": "Portamento Time",     "group": "Controllers", "block": "vced", "offset": 66, "max": 99 },
+    { "id": "foot.volume",     "name": "Foot Volume",         "group": "Controllers", "block": "vced", "offset": 67, "max": 99 },
+    { "id": "foot.pitch",      "name": "Foot Pitch",          "group": "Controllers", "block": "aced", "offset": 21, "max": 99 },
+    { "id": "foot.amp",        "name": "Foot Amplitude",      "group": "Controllers", "block": "aced", "offset": 22, "max": 99 },
+    { "id": "wheel.pitch",     "name": "Mod Wheel Pitch",     "group": "Controllers", "block": "vced", "offset": 71, "max": 99 },
+    { "id": "wheel.amp",       "name": "Mod Wheel Amplitude", "group": "Controllers", "block": "vced", "offset": 72, "max": 99 },
+    { "id": "breath.pitch",    "name": "Breath Pitch",        "group": "Controllers", "block": "vced", "offset": 73, "max": 99 },
+    { "id": "breath.amp",      "name": "Breath Amplitude",    "group": "Controllers", "block": "vced", "offset": 74, "max": 99 },
+    { "id": "breath.pitchBias","name": "Breath Pitch Bias",   "group": "Controllers", "block": "vced", "offset": 75, "max": 99, "displayOffset": -50 },
+    { "id": "breath.egBias",   "name": "Breath EG Bias",      "group": "Controllers", "block": "vced", "offset": 76, "max": 99 }
+  ]
+}
