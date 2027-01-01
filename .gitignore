@@ -72,3 +72,6 @@ build/
 
 # Editor settings
 .vscode/
+
+# Personal CMake presets
+CMakeUserPresets.json

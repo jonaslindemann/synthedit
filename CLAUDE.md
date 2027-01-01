@@ -17,11 +17,15 @@ All are connected through WIDI Bluetooth MIDI adapters.
 
 ## Build and test
 
-    cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure
+Dependencies (nlohmann-json, libremidi) come from vcpkg in manifest mode. Set
+VCPKG_ROOT, or define it in CMakeUserPresets.json (not in git; preset `local`).
 
-nlohmann/json is found on the system or fetched by CMake. On Windows, libremidi is
-fetched too, pinned to a commit after v5.4.3 because v5.4.3 does not compile with
-MSVC 14.52.
+    cmake --preset windows        # or: cmake --preset local
+    cmake --build --preset release
+    ctest --preset release
+
+`vcpkg-ports/libremidi` overrides vcpkg's libremidi 5.4.3 with a later commit that
+fixes buffer handling when a WinMM input port is closed.
 
 ## Files
 
