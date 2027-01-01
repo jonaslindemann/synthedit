@@ -24,8 +24,10 @@ public:
     void selectVoice(const Connection &connection, std::size_t bank, int number);
     // Reads all voices of a bank; the edit buffer is not touched.
     void readBank(const Connection &connection, std::size_t bank);
-    // Overwrites all stored voices of a bank and checks the result.
-    void writeBank(const Connection &connection, std::size_t bank, const std::vector<synth::Patch> &voices);
+    // Overwrites all stored voices of a bank and checks the result. Unless expected is
+    // empty, first makes sure that the synth still has those voices.
+    void writeBank(const Connection &connection, std::size_t bank, const std::vector<synth::Patch> &expected,
+                   const std::vector<synth::Patch> &voices);
     // Like readVoice, but sends this voice first and checks that it arrived.
     void sendVoice(const Connection &connection, const synth::Patch &patch);
     // Edits; ignored when not connected.
@@ -43,6 +45,7 @@ signals:
     // dump: as received. newConnection: the ports were opened for this.
     void bankRead(std::shared_ptr<std::vector<synth::Patch>> voices, const QByteArray &dump, bool newConnection);
     void bankWritten(std::shared_ptr<std::vector<synth::Patch>> voices, const QByteArray &dump);
+    void bankInterrupted(); // writing failed half-way; followed by failed
     void failed(const QString &message);
 
 private:

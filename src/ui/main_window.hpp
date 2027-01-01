@@ -35,6 +35,7 @@ public:
     bool saveBankFile(const QString &path);
 
     enum class Answer {
+        Write, // to the synth; only from askToKeepBank
         Save,
         Discard,
         Cancel
@@ -43,6 +44,10 @@ public:
     std::function<Answer()> askToSave;
     // Asked before all voices of the bank are replaced. Save: save the old bank first.
     std::function<Answer(const QString &question)> askToInitialize;
+    // Asked when changes to the bank would be lost.
+    std::function<Answer(bool canWrite)> askToKeepBank;
+    // Returns the row in the bank where the voice should go, or -1.
+    std::function<int()> askForPlace;
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -64,14 +69,24 @@ private:
     QPushButton *readBank_;
     QDockWidget *bankPanel_;
     QListWidget *bankList_;
+    // Edits to a voice from the bank go into bankVoices_ at once. They reach the synth's
+    // memory, or a file, only when the whole bank is written.
     std::vector<synth::Patch> bankVoices_; // same order as the list
-    QByteArray bankDump_;                  // the whole bank as SysEx
-    QString bankName_;
+    std::vector<synth::Patch> bankStored_; // as on the synth or in the file
+    std::vector<bool> bankChanged_;        // where these two differ
+    int home_ = -1;                        // the row that the window's voice belongs to
+    bool bankSafe_ = true;                 // the changes are in a file
+    bool bankInterrupted_ = false;         // a failed write left the synth's bank unknown
+    std::function<void()> afterWrite_;     // what the user was doing when asked to write
+    QString writtenMessage_, sentMessage_; // to show after success
+    QByteArray bankDump_;                  // bankStored_ as SysEx
+    QString bankName_, bankPrefix_;
     bool bankFromSynth_ = false;
     std::size_t bankIndex_ = 0; // these two: where it came from, if from the synth
     Connection bankConnection_;
     Connection reading_; // becomes bankConnection_ if the bank arrives
-    QPushButton *initBank_;
+    QPushButton *initBank_, *writeBank_, *storeVoice_, *revertVoice_;
+    QMenu *viewMenu_;
     QAction *open_, *save_, *saveAs_;
     QString file_;      // empty: the voice has no file yet
     QString directory_; // where file dialogs start
@@ -94,12 +109,25 @@ private:
     void buildMenus();
     bool checkPorts();
     void readVoice();
-    void sendVoice();
+    void sendVoice(const QString &doneMessage = {});
     void selectVoice();
     void readBank();
     void showBank(std::vector<synth::Patch> voices, const QByteArray &dump, const QString &name, const QString &prefix);
     void loadBankVoice(int row);
-    bool saveBankAs();
+    bool sameBankOnSynth(std::size_t bank, const Connection &connection) const;
+    bool setHome(int row);
+    void updateBankVoice(int row);
+    void updateBankPanel();
+    void keepEditInBank();
+    void storeVoice();
+    void revertVoice();
+    bool bankAtRisk() const;
+    bool mayDiscardBank(std::function<void()> afterWrite);
+    bool startWriting(const std::vector<synth::Patch> &voices, const QString &message, const QString &doneMessage);
+    bool writeChanges();
+    void continueAfterWrite();
+    bool saveBankAs(bool asStored = false);
+    bool writeBankFile(const QString &path, const QByteArray &content);
     void initializeBank();
     void showVoice(const synth::Patch &patch, const QString &message);
     void onVoiceRead(const synth::Patch &patch);

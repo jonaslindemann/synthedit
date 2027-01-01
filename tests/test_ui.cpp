@@ -21,6 +21,14 @@ class TestUi : public QObject {
     int asked_ = 0;
     MainWindow::Answer answer_{};
     std::atomic<bool> firstVoiceDamaged_{false};
+    // Done on the synth before the next note, as if on its front panel.
+    enum class Panel {
+        Nothing,
+        StoreVoice,
+        ProtectMemory,
+        UnprotectMemory
+    };
+    std::atomic<Panel> panel_{Panel::Nothing};
     std::mutex mutex_;
     std::vector<Bytes> played_; // short messages the synth received
 
@@ -129,7 +137,16 @@ private slots:
                 throw std::runtime_error("cannot open port");
             auto synth = std::make_unique<FakeTx81z>(d, 2, inbox);
             synth->silent = out == "Silent";
-            synth->onShortMessage = [this](Bytes m) {
+            synth->onShortMessage = [this, s = synth.get()](Bytes m) {
+                const auto action = panel_.exchange(Panel::Nothing);
+                if (action == Panel::StoreVoice)
+                {
+                    auto bank = decodeVoices(s->driver, s->bankDump);
+                    bank[2].setName("FROM PANEL");
+                    s->bankDump = FakeTx81z::packBank(bank, 2);
+                }
+                else if (action != Panel::Nothing)
+                    s->memoryProtect = action == Panel::ProtectMemory;
                 const std::lock_guard lock(mutex_);
                 played_.push_back(std::move(m));
             };
@@ -137,7 +154,8 @@ private slots:
             synth->patch.set("op1.level", 90);
             synth->patch.set("op1.waveform", 4);
             synth->patch.set("algorithm", 4);
-            if (QString(QTest::currentTestFunction()) == "initializesBank")
+            if (QString(QTest::currentTestFunction()) == "initializesBank" ||
+                QString(QTest::currentTestFunction()) == "collectsChangesInBank")
             {
                 Patch first(d), second(d);
                 first.setName("INIT VOICE");
@@ -565,12 +583,174 @@ private slots:
         QCOMPARE(list->item(5)->text(), "I06  INIT VOICE");
         QVERIFY(init->isEnabled());
 
-        // The synth protects its memory after that. And files cannot be initialized.
+        // Files cannot be initialized.
         QTemporaryDir dir;
         const auto path = dir.filePath("bank.syx");
         QVERIFY(window_->saveBankFile(path));
         QVERIFY(window_->openFile(path));
         QVERIFY(!init->isEnabled());
+    }
+
+    void collectsChangesInBank()
+    {
+        QTemporaryDir dir;
+        auto *list = find<QListWidget>("bankVoices");
+        auto *write = find<QPushButton>("writeBank");
+        auto *revert = find<QPushButton>("revertVoice");
+        auto *store = find<QPushButton>("storeVoice");
+        auto *level = control<QSpinBox>("op1.level");
+        int askedBank = 0;
+        bool couldWrite = false;
+        auto answer = MainWindow::Answer::Cancel;
+        const auto hook = [&] {
+            window_->askToKeepBank = [&](bool canWrite) {
+                ++askedBank;
+                couldWrite = canWrite;
+                return answer;
+            };
+        };
+        hook();
+        const auto idle = [&] { QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 9000); };
+        const auto press = [&](const char *button) {
+            QVERIFY(find<QPushButton>(button)->isEnabled());
+            find<QPushButton>(button)->click();
+            idle();
+        };
+        const auto click = [&](int row) {
+            list->scrollToItem(list->item(row));
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(row)).center());
+            idle();
+        };
+        const auto onPanel = [&](Panel action) {
+            panel_ = action;
+            QTest::mouseClick(find<NoteKeyboard>("keyboard"), Qt::LeftButton);
+            QTRY_VERIFY(panel_ == Panel::Nothing);
+        };
+        press("readBank");
+        QVERIFY(!write->isEnabled() && !revert->isEnabled() && !store->isEnabled());
+
+        // Edits stay in the list, without questions.
+        click(6);
+        level->setValue(70);
+        rename("Seven");
+        QCOMPARE(list->item(6)->text(), "I07  Seven *");
+        QVERIFY(window_->isWindowModified());
+        click(7);
+        level->setValue(80);
+        QCOMPARE(asked_, 0);
+        QVERIFY(find<QDockWidget>("bankPanel")->windowTitle().endsWith("2 changed"));
+        click(6);
+        QCOMPARE(voice(), "Seven");
+        QCOMPARE(level->value(), 70);
+        read(); // the synth has the changed version too
+        QCOMPARE(voice(), "Seven");
+        QCOMPARE(list->currentRow(), 6);
+        // So does the other way to select it.
+        find<QSpinBox>("number")->setValue(8);
+        press("load");
+        QCOMPARE(level->value(), 80);
+
+        // Reverting, or undoing everything, leaves no change.
+        press("revertVoice");
+        QCOMPARE(level->value(), 0);
+        QCOMPARE(list->item(7)->text(), "I08  SECOND");
+        level->setValue(81);
+        QCOMPARE(list->item(7)->text(), "I08  SECOND *");
+        undo()->trigger();
+        QCOMPARE(list->item(7)->text(), "I08  SECOND");
+        QVERIFY(!revert->isEnabled());
+
+        // A voice from elsewhere can be put in the list.
+        find<QComboBox>("bank")->setCurrentIndex(1);
+        find<QSpinBox>("number")->setValue(5);
+        press("load");
+        QCOMPARE(voice(), "A5");
+        QCOMPARE(list->currentRow(), -1);
+        window_->askForPlace = [] { return -1; };
+        store->click();
+        QVERIFY(!list->item(11)->text().contains("A5"));
+        window_->askForPlace = [] { return 11; };
+        store->click();
+        QCOMPARE(list->item(11)->text(), "I12  A5 *");
+        level->setValue(37);
+        find<QComboBox>("bank")->setCurrentIndex(0);
+        if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+            QVERIFY(window_->grab().save(shot + "changes.png"));
+
+        // Nothing that would lose the changes happens unasked.
+        QVERIFY(!window_->close());
+        find<QPushButton>("readBank")->click();
+        QVERIFY(find<QPushButton>("read")->isEnabled());
+        find<QPushButton>("initBank")->click();
+        QVERIFY(find<QPushButton>("read")->isEnabled());
+        QCOMPARE(askedBank, 3);
+        QVERIFY(couldWrite);
+
+        // A failed write keeps them, and can be repeated.
+        onPanel(Panel::ProtectMemory);
+        press("writeBank");
+        QVERIFY(message().contains("Memory Protect"));
+        QCOMPARE(list->item(6)->text(), "I07  Seven *");
+        send(); // live again
+        onPanel(Panel::UnprotectMemory);
+        press("writeBank");
+        QVERIFY(message().startsWith("The changed voices are now stored"));
+        QVERIFY(find<NoteKeyboard>("keyboard")->isEnabled());
+        QCOMPARE(list->item(6)->text(), "I07  Seven");
+        QCOMPARE(voice(), "A5");
+        QVERIFY(!write->isEnabled() && !window_->isWindowModified());
+        press("readBank");
+        QCOMPARE(askedBank, 3);
+        QCOMPARE(list->item(6)->text(), "I07  Seven");
+        QCOMPARE(list->item(11)->text(), "I12  A5");
+        QCOMPARE(list->currentRow(), 11);
+        QCOMPARE(level->value(), 37);
+
+        // A bank that was changed on the synth meanwhile is not overwritten.
+        level->setValue(38);
+        onPanel(Panel::StoreVoice);
+        press("writeBank");
+        QVERIFY(message().contains("has changed since it was read"));
+        QCOMPARE(list->item(11)->text(), "I12  A5 *");
+        const auto path = dir.filePath("changed.syx");
+        QVERIFY(window_->saveBankFile(path));
+        QVERIFY(write->isEnabled() && !window_->isWindowModified()); // saved, but not on the synth
+        send();
+        press("readBank"); // the voice goes back to what the synth has
+        QCOMPARE(askedBank, 3);
+        QCOMPARE(list->item(2)->text(), "I03  FROM PANEL");
+        QCOMPARE(level->value(), 37);
+        read();
+        QCOMPARE(level->value(), 37);
+
+        // Write when asked, then go on with what was asked for.
+        level->setValue(39);
+        answer = MainWindow::Answer::Write;
+        QVERIFY(!window_->close());
+        QTRY_VERIFY_WITH_TIMEOUT(!window_->isVisible(), 9000);
+        QCOMPARE(askedBank, 4);
+        QVERIFY(!window_->isWindowModified());
+
+        // The same with a file, which can only be saved.
+        init();
+        hook();
+        list = find<QListWidget>("bankVoices");
+        QVERIFY(window_->openFile(path));
+        QCOMPARE(QFileInfo(path).size(), 4104);
+        QCOMPARE(list->item(11)->text(), "12  A5");
+        click(11);
+        level = control<QSpinBox>("op1.level");
+        QCOMPARE(level->value(), 38);
+        level->setValue(40);
+        QVERIFY(!find<QPushButton>("writeBank")->isEnabled());
+        answer = MainWindow::Answer::Cancel;
+        QVERIFY(!window_->close());
+        QVERIFY(!couldWrite);
+        QVERIFY(window_->saveBankFile(path));
+        QCOMPARE(list->item(11)->text(), "12  A5");
+        QVERIFY(window_->close());
+        QCOMPARE(askedBank, 5);
+        QCOMPARE(asked_, 0);
     }
 
     void playsComputerKeyboard()

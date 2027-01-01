@@ -26,7 +26,7 @@ struct FakeTx81z : MidiTransport {
     std::array<int, 128> table{};          // what each program change selects
     std::array<std::uint8_t, 27> system{}; // [3]: program changes off, common, individual
     Bytes bankDump;                        // bank I, once it has been written
-    bool memoryProtect = false;            // turns itself on after a bank has been received
+    bool memoryProtect = false;            // refuses banks
     bool tableLocked = false, ignoresProgramChanges = false;
     int answersLeft = 1000; // then it goes silent
     bool silent = false, corrupt = false, acedOnly = false;
@@ -109,7 +109,6 @@ struct FakeTx81z : MidiTransport {
         {
             if (!memoryProtect)
                 bankDump.assign(m.begin(), m.end());
-            memoryProtect = true;
         }
         else if (m.size() == 41) // ACED dump
             patch.setBlock("aced", m.subspan(16, 23)), mode = Mode::Play;

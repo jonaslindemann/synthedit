@@ -22,8 +22,9 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Initializing bank I (all voices replaced with I01) works on the real TX81Z with
   `tx81z_cli init`, verified by read-back; the UI button is tested only against the
   simulated synth.
-- Missing: SQLite librarian, writing other banks to the synth (writeBank can do it, but
-  there is no UI or command), TX81Z performances (PCED/PMEM), JV and Proteus drivers.
+- Editing voices in the bank list and storing them ("Write bank to synth") works on the
+  real TX81Z.
+- Missing: SQLite librarian, writing a bank file to the synth, TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
 
@@ -89,8 +90,13 @@ depend only on `core`.
   are edits sent. A failure ends that but keeps the voice in the window.
 - Selecting a stored voice: see Selector in the Yamaha driver. It reads the
   synth's settings first, changes them only if needed and always puts them back.
-- A bank is saved as the SysEx it came in, not packed again. Editing a voice from it
-  does not change the bank.
+- An unchanged bank is saved as the SysEx it came in, not packed again.
+- Editing a voice from the bank changes it in the list at once (bankVoices_, marked *),
+  without questions when switching voices. "Write bank to synth" stores all changes
+  together, because the only tested way to store a voice is to send the whole bank. It
+  first reads the bank and refuses if it is no longer the one that was shown. The user
+  is asked only when changes would be lost (close, read or open another bank,
+  initialize). Writing then continues with what the user wanted to do.
 - Writing a bank overwrites stored voices: ask first, offer a backup, read back. The UI
   only overwrites a bank it has shown, on the connection it came from. Memory Protect
   (system setup byte 8) is never changed for the user.

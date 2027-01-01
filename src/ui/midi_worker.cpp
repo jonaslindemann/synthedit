@@ -96,22 +96,44 @@ void MidiWorker::readBank(const Connection &connection, std::size_t bank)
     }
 }
 
-void MidiWorker::writeBank(const Connection &connection, std::size_t bank, const std::vector<Patch> &voices)
+void MidiWorker::writeBank(const Connection &connection, std::size_t bank, const std::vector<Patch> &expected,
+                           const std::vector<Patch> &voices)
 {
+    bool writing = false;
     try
     {
         connectPorts(connection);
+        if (!expected.empty())
+        {
+            const auto now = fetchBank(*driver_, *sender_, inbox_, bank, timeout_);
+            if (!check(now))
+                return;
+            const auto same = [](const Patch &a, const Patch &b) { return differences(a, b).empty(); };
+            if (!std::equal(now.bank.begin(), now.bank.end(), expected.begin(), expected.end(), same))
+            {
+                emit failed(tr("Nothing was written, because the bank on the synth has changed since it was read. Save "
+                               "this bank to a file if you want to keep your changes, then read the bank again."));
+                return;
+            }
+        }
+        writing = true;
         auto r = synth::writeBank(*driver_, *sender_, inbox_, bank, voices, timeout_);
         if (r.error.empty())
+        {
             emit bankWritten(std::make_shared<std::vector<Patch>>(std::move(r.bank)), joined(r.dump));
-        else if (r.error == "timed out")
-            emit failed(tr("The bank was sent, but the synth did not answer afterwards. Read the bank again to see "
-                           "what it holds."));
+            return;
+        }
+        emit bankInterrupted();
+        if (r.error == "timed out")
+            emit failed(tr("The bank was sent, but the synth did not answer afterwards. It may be partly replaced; "
+                           "write it again."));
         else
             emit failed(tr("Writing the bank failed: %1").arg(QString::fromStdString(r.error)));
     } catch (const std::exception &e)
     {
         disconnectPorts();
+        if (writing)
+            emit bankInterrupted();
         emit failed(QString::fromStdString(e.what()));
     }
 }

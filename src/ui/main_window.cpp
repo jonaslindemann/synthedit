@@ -5,6 +5,7 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QRegularExpression>
@@ -101,12 +102,14 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     });
     connect(&editor_, &PatchEditor::valueChanged, this, [this](int index, int raw) {
         widgets_[static_cast<std::size_t>(index)]->setValue(raw);
+        keepEditInBank();
         if (live_)
             QMetaObject::invokeMethod(
                 worker_, [w = worker_, patch = *editor_.patch(), index] { w->sendParameter(patch, index); });
     });
     connect(&editor_, &PatchEditor::nameChanged, this, [this] {
         name_->setText(QString::fromStdString(editor_.patch()->name()));
+        keepEditInBank();
         updateTitle();
         if (live_)
             QMetaObject::invokeMethod(worker_, [w = worker_, patch = *editor_.patch()] { w->queueVoice(patch); });
@@ -134,6 +137,33 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
                                                 : Answer::Cancel;
     };
 
+    askToKeepBank = [this](bool canWrite) {
+        QMessageBox box(QMessageBox::Warning, tr("Changed voices"),
+                        canWrite ? tr("The changes to %1 are not stored in the synth yet.").arg(bankName_)
+                                 : tr("The changes to %1 are not saved yet.").arg(bankName_),
+                        QMessageBox::Discard | QMessageBox::Cancel, this);
+        auto *write = canWrite ? box.addButton(tr("Write to synth"), QMessageBox::AcceptRole) : nullptr;
+        auto *save = box.addButton(tr("Save bank to file..."), QMessageBox::AcceptRole);
+        box.setDefaultButton(write ? write : save);
+        box.exec();
+        const auto *clicked = box.clickedButton();
+        return write && clicked == write                     ? Answer::Write
+               : clicked == save                             ? Answer::Save
+               : clicked == box.button(QMessageBox::Discard) ? Answer::Discard
+                                                             : Answer::Cancel;
+    };
+    askForPlace = [this] {
+        QStringList places;
+        for (int i = 0; i < bankList_->count(); ++i)
+            places << bankList_->item(i)->text();
+        bool ok = false;
+        const auto place =
+            QInputDialog::getItem(this, tr("Store voice"),
+                                  tr("Replace this voice in the list with \"%1\":").arg(displayName(*editor_.patch())),
+                                  places, std::max(home_, 0), false, &ok);
+        return ok ? static_cast<int>(places.indexOf(place)) : -1;
+    };
+
     worker_->moveToThread(&thread_);
     connect(&thread_, &QThread::finished, worker_, &QObject::deleteLater);
     connect(worker_, &MidiWorker::voiceRead, this,
@@ -144,33 +174,51 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
                               .arg(number_->value(), 2, 10, QChar('0')));
     });
     connect(worker_, &MidiWorker::voiceSent, this, [this] {
-        message_->setText(tr("The synth has the voice. Changes are sent to its edit buffer as you make them."));
+        message_->setText(sentMessage_.isEmpty()
+                              ? tr("The synth has the voice. Changes are sent to its edit buffer as you make them.")
+                              : std::exchange(sentMessage_, {}));
         setState(false, true);
+        continueAfterWrite();
     });
     connect(worker_, &MidiWorker::bankRead, this,
             [this](const std::shared_ptr<std::vector<Patch>> &voices, const QByteArray &dump, bool newConnection) {
-                const auto &bank = device_->banks[static_cast<std::size_t>(bank_->currentIndex())];
+                const auto index = static_cast<std::size_t>(bank_->currentIndex());
+                const auto &bank = device_->banks[index];
+                const int home = sameBankOnSynth(index, reading_) ? home_ : -1;
+                if (home_ >= 0 && home < 0)
+                    editor_.undoStack().setClean(); // its changes were dealt with before reading
                 showBank(std::move(*voices), dump, tr("Bank %1").arg(QString::fromStdString(bank.name)),
                          QString::fromStdString(bank.id));
                 bankFromSynth_ = true;
-                bankIndex_ = static_cast<std::size_t>(bank_->currentIndex());
+                bankIndex_ = index;
                 bankConnection_ = reading_;
-                message_->setText(tr("Read the bank. Click a voice to load it; this replaces the voice in the synth's "
-                                     "edit buffer, not a stored one."));
+                const auto message = tr("Read the bank. Click a voice to edit it. Changed voices are marked with * "
+                                        "until you write the bank to the synth.");
+                message_->setText(message);
                 // A synth that was just connected need not have the window's voice.
-                setState(false, live_ && !newConnection);
+                const bool live = live_ && !newConnection;
+                if (setHome(home) && live)
+                    sendVoice(message);
+                else
+                    setState(false, live);
             });
     connect(worker_, &MidiWorker::bankWritten, this,
             [this](const std::shared_ptr<std::vector<Patch>> &voices, const QByteArray &dump) {
-                showBank(std::move(*voices), dump, bankName_, QString::fromStdString(device_->banks[bankIndex_].id));
+                const int home = home_;
+                showBank(std::move(*voices), dump, bankName_, bankPrefix_);
                 bankFromSynth_ = true;
-                message_->setText(
-                    tr("Initialized the bank: all its voices are now \"%1\". Use Read voice or Send voice "
-                       "to continue editing.")
-                        .arg(displayName(bankVoices_.front())));
-                // The synth may have reloaded its edit buffer.
+                setHome(home);
+                // The synth may have reloaded its edit buffer, so send the voice again.
+                if (live_)
+                {
+                    sendVoice(writtenMessage_);
+                    return;
+                }
+                message_->setText(writtenMessage_);
                 setState(false, false);
+                continueAfterWrite();
             });
+    connect(worker_, &MidiWorker::bankInterrupted, this, [this] { bankInterrupted_ = true; });
     connect(worker_, &MidiWorker::failed, this, &MainWindow::showFailure);
     thread_.start();
 
@@ -226,7 +274,7 @@ QWidget *MainWindow::buildConnectionBar()
     send_ = new QPushButton(tr("&Send voice"));
     send_->setObjectName("send");
     layout->addWidget(send_);
-    connect(send_, &QPushButton::clicked, this, &MainWindow::sendVoice);
+    connect(send_, &QPushButton::clicked, this, [this] { sendVoice(); });
     connect(refresh, &QPushButton::clicked, this, &MainWindow::refreshPorts);
     connect(read_, &QPushButton::clicked, this, &MainWindow::readVoice);
     return bar;
@@ -281,14 +329,24 @@ void MainWindow::buildBankPanel()
     bankList_->setObjectName("bankVoices");
     bankList_->setAccessibleName(tr("Voices in the bank"));
     layout->addWidget(bankList_);
-    auto *save = new QPushButton(tr("Save &bank as..."));
-    layout->addWidget(save);
-    connect(save, &QPushButton::clicked, this, &MainWindow::saveBankAs);
-    initBank_ = new QPushButton(tr("&Initialize bank..."));
-    initBank_->setObjectName("initBank");
-    initBank_->setToolTip(tr("Replaces all voices of the bank on the synth with the first one"));
-    layout->addWidget(initBank_);
-    connect(initBank_, &QPushButton::clicked, this, &MainWindow::initializeBank);
+    const auto add = [&](const QString &text, const char *name, const QString &tip, auto slot) {
+        auto *button = new QPushButton(text);
+        button->setObjectName(name);
+        button->setToolTip(tip);
+        layout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, slot);
+        return button;
+    };
+    storeVoice_ = add(tr("S&tore voice in..."), "storeVoice", tr("Puts the voice being edited in a place in this list"),
+                      [this] { storeVoice(); });
+    revertVoice_ = add(tr("Re&vert voice"), "revertVoice", tr("Drops all changes to the selected voice"),
+                       [this] { revertVoice(); });
+    writeBank_ = add(tr("&Write bank to synth"), "writeBank",
+                     tr("Stores the changed voices, marked with *, in the synth's memory"), [this] { writeChanges(); });
+    add(tr("Save &bank as..."), "saveBank", tr("Saves all voices of the list to a file"), [this] { saveBankAs(); });
+    initBank_ =
+        add(tr("&Initialize bank..."), "initBank",
+            tr("Replaces all voices of the bank on the synth with the first one"), [this] { initializeBank(); });
     const auto load = [this](QListWidgetItem *item) { loadBankVoice(bankList_->row(item)); };
     connect(bankList_, &QListWidget::itemClicked, this, load);
     connect(bankList_, &QListWidget::itemActivated, this, load); // Enter
@@ -300,6 +358,9 @@ void MainWindow::buildBankPanel()
     bankPanel_->setWidget(content);
     addDockWidget(Qt::LeftDockWidgetArea, bankPanel_);
     bankPanel_->hide();
+    auto *show = bankPanel_->toggleViewAction();
+    show->setText(tr("&Bank"));
+    viewMenu_->addAction(show);
 }
 
 // One tab per page and one box per group, in the order of the description.
@@ -448,6 +509,8 @@ void MainWindow::buildMenus()
     auto *redo = editor_.undoStack().createRedoAction(this);
     redo->setShortcut(QKeySequence::Redo);
     edit->addActions({undo, redo});
+
+    viewMenu_ = menuBar()->addMenu(tr("&View"));
 }
 
 bool MainWindow::checkPorts()
@@ -468,10 +531,11 @@ void MainWindow::readVoice()
     QMetaObject::invokeMethod(worker_, [w = worker_, c = connection()] { w->readVoice(c); });
 }
 
-void MainWindow::sendVoice()
+void MainWindow::sendVoice(const QString &doneMessage)
 {
     if (!editor_.patch() || !checkPorts())
         return;
+    sentMessage_ = doneMessage;
     setState(true, live_);
     message_->setText(tr("Sending the voice..."));
     QMetaObject::invokeMethod(worker_,
@@ -480,6 +544,13 @@ void MainWindow::sendVoice()
 
 void MainWindow::selectVoice()
 {
+    // The list may have a changed version, which must not be edited twice.
+    if (sameBankOnSynth(static_cast<std::size_t>(bank_->currentIndex()), connection()))
+    {
+        bankPanel_->show();
+        loadBankVoice(number_->value() - 1);
+        return;
+    }
     // Ask first: this replaces the synth's copy of the voice as well.
     if (!checkPorts() || !mayDiscardChanges())
         return;
@@ -492,7 +563,7 @@ void MainWindow::selectVoice()
 
 void MainWindow::readBank()
 {
-    if (!checkPorts())
+    if (!checkPorts() || !mayDiscardBank([this] { readBank(); }))
         return;
     setState(true, live_);
     message_->setText(tr("Reading the bank..."));
@@ -506,25 +577,38 @@ void MainWindow::readBank()
 // prefix: put before the voice numbers.
 void MainWindow::showBank(std::vector<Patch> voices, const QByteArray &dump, const QString &name, const QString &prefix)
 {
-    bankVoices_ = std::move(voices);
+    bankVoices_ = bankStored_ = std::move(voices);
+    bankChanged_.assign(bankVoices_.size(), false);
     bankDump_ = dump;
     bankName_ = name;
+    bankPrefix_ = prefix;
     bankFromSynth_ = false;
-    initBank_->setEnabled(false);
+    bankSafe_ = true;
+    bankInterrupted_ = false;
+    home_ = -1;
     bankList_->clear();
-    for (std::size_t i = 0; i < bankVoices_.size(); ++i)
-        bankList_->addItem(prefix + QString("%1  ").arg(i + 1, 2, 10, QChar('0')) + displayName(bankVoices_[i]));
-    bankPanel_->setWindowTitle(name);
+    for (int i = 0; i < static_cast<int>(bankVoices_.size()); ++i)
+    {
+        bankList_->addItem(QString());
+        updateBankVoice(i);
+    }
     bankPanel_->show();
 }
 
 void MainWindow::loadBankVoice(int row)
 {
     // A double click also arrives here a second time, while the voice is being sent.
-    if (busy_ || row < 0 || !mayDiscardChanges())
+    if (busy_ || row < 0)
         return;
+    if (!mayDiscardChanges())
+    {
+        bankList_->setCurrentRow(home_);
+        return;
+    }
     const auto &patch = bankVoices_[static_cast<std::size_t>(row)];
     file_.clear();
+    home_ = row;
+    bankList_->setCurrentRow(row);
     editor_.load(patch);
     if (live_ || bankFromSynth_)
         sendVoice();
@@ -539,6 +623,7 @@ void MainWindow::loadBankVoice(int row)
 void MainWindow::showVoice(const Patch &patch, const QString &message)
 {
     file_.clear();
+    setHome(-1);
     editor_.load(patch);
     message_->setText(message + ' ' + tr("Changes are sent to the synth's edit buffer as you make them."));
     setState(false, true);
@@ -566,7 +651,10 @@ void MainWindow::onVoiceRead(const Patch &patch)
 // The voice stays in the window, so that it can be saved or sent again.
 void MainWindow::showFailure(const QString &message)
 {
-    message_->setText(editor_.patch() ? message + ' ' + tr("Changes are not sent to the synth.") : message);
+    afterWrite_ = {};
+    auto text = std::exchange(sentMessage_, {}); // what went well before this
+    text += (text.isEmpty() ? "" : " ") + message;
+    message_->setText(editor_.patch() ? text + ' ' + tr("Changes are not sent to the synth.") : text);
     setState(false, false);
 }
 
@@ -585,7 +673,7 @@ void MainWindow::setState(bool busy, bool live)
     read_->setEnabled(!busy);
     selectBar_->setEnabled(!busy);
     bankPanel_->widget()->setEnabled(!busy);
-    initBank_->setEnabled(bankFromSynth_);
+    updateBankPanel();
     save_->setEnabled(voice);
     saveAs_->setEnabled(voice);
     menuBar()->setEnabled(!busy);
@@ -598,12 +686,13 @@ void MainWindow::updateTitle()
     if (editor_.patch())
         title = (file_.isEmpty() ? name_->text() : QFileInfo(file_).fileName()) + "[*] - " + title;
     setWindowTitle(title);
-    setWindowModified(!editor_.undoStack().isClean());
+    setWindowModified(bankAtRisk() || (home_ < 0 && !editor_.undoStack().isClean()));
 }
 
 bool MainWindow::mayDiscardChanges()
 {
-    if (!editor_.patch() || editor_.undoStack().isClean())
+    // A voice from the bank keeps its changes there.
+    if (!editor_.patch() || home_ >= 0 || editor_.undoStack().isClean())
         return true;
     switch (askToSave())
     {
@@ -648,16 +737,22 @@ bool MainWindow::openFile(const QString &path)
     }
     if (voices.size() > 1)
     {
+        if (!mayDiscardBank([this, path] { openFile(path); }))
+            return false;
         const auto name = QFileInfo(path).fileName();
+        if (home_ >= 0)
+            editor_.undoStack().setClean(); // its changes were dealt with just now
         directory_ = QFileInfo(path).absolutePath();
         message_->setText(tr("Opened %1 with %2 voices. Click one to load it.").arg(name).arg(voices.size()));
         showBank(std::move(voices), content, name, {});
+        setState(false, live_);
         return true;
     }
     if (!mayDiscardChanges())
         return false;
     file_ = path;
     directory_ = QFileInfo(path).absolutePath();
+    setHome(-1);
     editor_.load(voices.front());
     if (live_)
         sendVoice();
@@ -704,7 +799,8 @@ bool MainWindow::saveFile(const QString &path)
 
 void MainWindow::initializeBank()
 {
-    // Never overwrite a bank that has not been shown.
+    if (!mayDiscardBank([this] { initializeBank(); }))
+        return;
     if (!(connection() == bankConnection_))
     {
         message_->setText(tr("The MIDI ports or channel have changed. Read the bank again first."));
@@ -713,7 +809,7 @@ void MainWindow::initializeBank()
     std::vector<Patch> voices;
     try
     {
-        voices = filledWithFirst(bankVoices_);
+        voices = filledWithFirst(bankStored_);
     } catch (const std::exception &e)
     {
         message_->setText(tr("Cannot initialize the bank: %1.").arg(QString::fromStdString(e.what())));
@@ -723,28 +819,199 @@ void MainWindow::initializeBank()
         tr("Replace all %1 voices stored in the synth's bank %2 with its first voice, \"%3\"? This cannot be undone.")
             .arg(voices.size())
             .arg(QString::fromStdString(device_->banks[bankIndex_].name), displayName(voices.front())));
-    if (answer == Answer::Cancel || (answer == Answer::Save && !saveBankAs()))
+    if (answer == Answer::Cancel || (answer == Answer::Save && !saveBankAs(true)))
         return;
-    setState(true, live_);
-    message_->setText(tr("Initializing the bank..."));
-    QMetaObject::invokeMethod(
-        worker_, [w = worker_, c = connection(), bank = bankIndex_, voices] { w->writeBank(c, bank, voices); });
+    startWriting(voices, tr("Initializing the bank..."),
+                 tr("Initialized the bank: all its voices are now \"%1\".").arg(displayName(voices.front())));
 }
 
-bool MainWindow::saveBankAs()
+bool MainWindow::startWriting(const std::vector<Patch> &voices, const QString &message, const QString &doneMessage)
+{
+    // Never overwrite a bank that has not been shown.
+    if (!(connection() == bankConnection_))
+    {
+        message_->setText(tr("The MIDI ports or channel have changed. Read the bank again first."));
+        return false;
+    }
+    writtenMessage_ = doneMessage;
+    setState(true, live_);
+    message_->setText(message);
+    QMetaObject::invokeMethod(worker_, [w = worker_, c = connection(), bank = bankIndex_, voices,
+                                        expected = bankInterrupted_ ? std::vector<Patch>{} : bankStored_] {
+        w->writeBank(c, bank, expected, voices);
+    });
+    return true;
+}
+
+bool MainWindow::writeChanges()
+{
+    return startWriting(bankVoices_, tr("Writing the bank to the synth..."),
+                        tr("The changed voices are now stored in the synth."));
+}
+
+void MainWindow::continueAfterWrite()
+{
+    if (const auto next = std::exchange(afterWrite_, {}))
+        next();
+}
+
+// Would changes to the bank be lost if it went away?
+bool MainWindow::bankAtRisk() const
+{
+    return !bankSafe_ && std::find(bankChanged_.begin(), bankChanged_.end(), true) != bankChanged_.end();
+}
+
+// Writing takes a while: then returns false, and calls afterWrite once it is done.
+bool MainWindow::mayDiscardBank(std::function<void()> afterWrite)
+{
+    if (!bankAtRisk())
+        return true;
+    switch (askToKeepBank(bankFromSynth_ && !busy_))
+    {
+    case Answer::Write:
+        if (writeChanges())
+            afterWrite_ = std::move(afterWrite);
+        return false;
+    case Answer::Save:
+        return saveBankAs();
+    case Answer::Discard:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool MainWindow::sameBankOnSynth(std::size_t bank, const Connection &connection) const
+{
+    return bankFromSynth_ && bankIndex_ == bank && bankConnection_ == connection;
+}
+
+// Ties the window's voice to a row of the bank, or to none (-1). Returns true if the
+// bank has another version of the voice, which then replaces the one in the window.
+bool MainWindow::setHome(int row)
+{
+    home_ = row;
+    bankList_->setCurrentRow(row);
+    updateBankPanel();
+    if (row < 0)
+        return false;
+    const auto &patch = bankVoices_[static_cast<std::size_t>(row)];
+    if (differences(*editor_.patch(), patch).empty())
+        return false;
+    file_.clear();
+    editor_.load(patch);
+    return true;
+}
+
+void MainWindow::updateBankVoice(int row)
+{
+    const auto i = static_cast<std::size_t>(row);
+    bankChanged_[i] = !differences(bankVoices_[i], bankStored_[i]).empty();
+    auto *item = bankList_->item(row);
+    item->setText(bankPrefix_ + QString("%1  ").arg(row + 1, 2, 10, QChar('0')) + displayName(bankVoices_[i]) +
+                  (bankChanged_[i] ? " *" : ""));
+    auto font = bankList_->font();
+    font.setBold(bankChanged_[i]);
+    item->setFont(font);
+}
+
+void MainWindow::updateBankPanel()
+{
+    const auto changes = std::count(bankChanged_.begin(), bankChanged_.end(), true);
+    bankPanel_->setWindowTitle(changes == 0 ? bankName_ : tr("%1 - %2 changed").arg(bankName_).arg(changes));
+    storeVoice_->setEnabled(editor_.patch() && !bankVoices_.empty());
+    revertVoice_->setEnabled(home_ >= 0 && bankChanged_[static_cast<std::size_t>(home_)]);
+    writeBank_->setEnabled(bankFromSynth_ && changes > 0);
+    initBank_->setEnabled(bankFromSynth_);
+}
+
+void MainWindow::keepEditInBank()
+{
+    if (home_ < 0)
+        return;
+    bankVoices_[static_cast<std::size_t>(home_)] = *editor_.patch();
+    bankSafe_ = false;
+    updateBankVoice(home_);
+    updateBankPanel();
+    updateTitle();
+}
+
+void MainWindow::storeVoice()
+{
+    const int row = askForPlace();
+    if (row < 0)
+        return;
+    home_ = row;
+    file_.clear();
+    bankList_->setCurrentRow(row);
+    keepEditInBank();
+    const auto place = bankPrefix_ + QString("%1").arg(row + 1, 2, 10, QChar('0'));
+    message_->setText(bankFromSynth_
+                          ? tr("The voice is in the list at %1. Use Write bank to synth to store it.").arg(place)
+                          : tr("The voice is in the list at %1. Use Save bank as to save it.").arg(place));
+}
+
+void MainWindow::revertVoice()
+{
+    const auto i = static_cast<std::size_t>(home_);
+    bankVoices_[i] = bankStored_[i];
+    updateBankVoice(home_);
+    setHome(home_);
+    if (live_)
+        sendVoice();
+    else
+        setState(false, false);
+}
+
+// asStored: without the changes.
+bool MainWindow::saveBankAs(bool asStored)
 {
     auto name = bankName_;
     if (name.endsWith(".syx", Qt::CaseInsensitive))
         name.chop(4);
     const auto path = QFileDialog::getSaveFileName(this, tr("Save bank"), suggestedFile(directory_, name, tr("bank")),
                                                    tr("SysEx files (*.syx);;All files (*)"));
-    return !path.isEmpty() && saveBankFile(path);
+    return !path.isEmpty() && (asStored ? writeBankFile(path, bankDump_) : saveBankFile(path));
 }
 
-// Writes the bank exactly as it was read, including data this program does not know.
 bool MainWindow::saveBankFile(const QString &path)
 {
-    if (const auto error = writeFile(path, bankDump_); !error.isEmpty())
+    // Unchanged, it is saved exactly as it was read, including data this program does
+    // not know. A file with another number of voices becomes one with single voices.
+    auto content = bankDump_;
+    if (std::find(bankChanged_.begin(), bankChanged_.end(), true) != bankChanged_.end())
+    {
+        const auto driver = makeDriver_(channel_->value() - 1);
+        std::vector<Bytes> messages;
+        if (static_cast<int>(bankVoices_.size()) == device_->banks[bankIndex_].size)
+            messages = driver->encodeBank(bankIndex_, bankVoices_);
+        else
+            for (const auto &p : bankVoices_)
+                for (auto &m : driver->encodeEditBuffer(p))
+                    messages.push_back(std::move(m));
+        content.clear();
+        for (const auto &m : messages)
+            content.append(reinterpret_cast<const char *>(m.data()), static_cast<qsizetype>(m.size()));
+    }
+    if (!writeBankFile(path, content))
+        return false;
+    bankSafe_ = true;
+    if (!bankFromSynth_) // for one from the synth, the marks show what is not stored there
+    {
+        bankDump_ = content;
+        bankStored_ = bankVoices_;
+        bankName_ = QFileInfo(path).fileName();
+        for (int i = 0; i < bankList_->count(); ++i)
+            updateBankVoice(i);
+    }
+    updateBankPanel();
+    updateTitle();
+    return true;
+}
+
+bool MainWindow::writeBankFile(const QString &path, const QByteArray &content)
+{
+    if (const auto error = writeFile(path, content); !error.isEmpty())
     {
         message_->setText(tr("Cannot save %1: %2").arg(QFileInfo(path).fileName(), error));
         return false;
@@ -758,5 +1025,5 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
     if (auto *focus = focusWidget())
         focus->clearFocus(); // takes over a name or number still being typed
-    event->setAccepted(mayDiscardChanges());
+    event->setAccepted(mayDiscardChanges() && mayDiscardBank([this] { close(); }));
 }
