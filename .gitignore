@@ -69,3 +69,6 @@ Testing/
 
 # Build directory
 build/
+
+# Editor settings
+.vscode/
