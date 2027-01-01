@@ -12,31 +12,32 @@ MidiWorker::MidiWorker(DriverFactory makeDriver, MidiBackend backend, Millis tim
     connect(&timer_, &QTimer::timeout, this, &MidiWorker::pump);
 }
 
-void MidiWorker::connectPorts(const Connection &connection)
+bool MidiWorker::connectPorts(const Connection &connection)
 {
     if (transport_ && connection == connection_)
-        return;
+        return false;
     flush();
     disconnectPorts();
     driver_ = makeDriver_(connection.channel);
     transport_ = backend_.open(connection.in, connection.out, inbox_);
     sender_ = std::make_unique<PacedSender>(*transport_, driver_->description().messageGap);
     connection_ = connection;
+    return true;
 }
 
-std::optional<Patch> MidiWorker::take(FetchResult result)
+bool MidiWorker::check(const FetchResult &result)
 {
-    if (result.patch)
-        return std::move(result.patch);
+    if (result.error.empty())
+        return true;
     if (result.error != "timed out")
-        emit failed(tr("The voice was not received correctly: %1.").arg(QString::fromStdString(result.error)));
-    else if (!result.dump.empty())
-        emit failed(tr("Only part of the voice arrived. Try again."));
+        emit failed(tr("The data was not received correctly: %1.").arg(QString::fromStdString(result.error)));
+    else if (result.incomplete)
+        emit failed(tr("Only part of the data arrived. Try again."));
     else
         emit failed(tr("No answer from the synth. Check the ports, that its receive channel is %1, and that MIDI In "
                        "and Out are both connected.")
                         .arg(connection_.channel + 1));
-    return std::nullopt;
+    return false;
 }
 
 void MidiWorker::readVoice(const Connection &connection)
@@ -44,8 +45,8 @@ void MidiWorker::readVoice(const Connection &connection)
     try
     {
         connectPorts(connection);
-        if (auto patch = take(fetchEditBuffer(*driver_, *sender_, inbox_, timeout_)))
-            emit voiceRead(std::make_shared<Patch>(std::move(*patch)));
+        if (auto r = fetchEditBuffer(*driver_, *sender_, inbox_, timeout_); check(r))
+            emit voiceRead(std::make_shared<Patch>(std::move(*r.patch)));
     } catch (const std::exception &e)
     {
         disconnectPorts();
@@ -58,8 +59,27 @@ void MidiWorker::selectVoice(const Connection &connection, std::size_t bank, int
     try
     {
         connectPorts(connection);
-        if (auto patch = take(synth::selectVoice(*driver_, *sender_, inbox_, bank, number, timeout_)))
-            emit voiceSelected(std::make_shared<Patch>(std::move(*patch)));
+        if (auto r = synth::selectVoice(*driver_, *sender_, inbox_, bank, number, timeout_); check(r))
+            emit voiceSelected(std::make_shared<Patch>(std::move(*r.patch)));
+    } catch (const std::exception &e)
+    {
+        disconnectPorts();
+        emit failed(QString::fromStdString(e.what()));
+    }
+}
+
+void MidiWorker::readBank(const Connection &connection, std::size_t bank)
+{
+    try
+    {
+        const bool newConnection = connectPorts(connection);
+        auto r = fetchBank(*driver_, *sender_, inbox_, bank, timeout_);
+        if (!check(r))
+            return;
+        QByteArray dump;
+        for (const auto &m : r.dump)
+            dump.append(reinterpret_cast<const char *>(m.data()), static_cast<qsizetype>(m.size()));
+        emit bankRead(std::make_shared<std::vector<Patch>>(std::move(r.bank)), dump, newConnection);
     } catch (const std::exception &e)
     {
         disconnectPorts();
@@ -73,10 +93,10 @@ void MidiWorker::sendVoice(const Connection &connection, const Patch &patch)
     {
         connectPorts(connection);
         queueVoice(patch);
-        const auto received = take(fetchEditBuffer(*driver_, *sender_, inbox_, timeout_));
-        if (!received)
+        const auto received = fetchEditBuffer(*driver_, *sender_, inbox_, timeout_);
+        if (!check(received))
             return;
-        if (differences(patch, *received).empty())
+        if (differences(patch, *received.patch).empty())
             emit voiceSent();
         else
             emit failed(tr("The synth did not take over the voice correctly. Try sending it again."));

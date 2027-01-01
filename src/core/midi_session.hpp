@@ -25,7 +25,10 @@ public:
             if (b >= 0xF8)
                 continue;
             if (b == 0xF0)
+            {
                 partial_.assign(1, b);
+                lastData_ = Clock::now();
+            }
             else if (partial_.empty())
                 continue;
             else if (b == 0xF7)
@@ -38,8 +41,25 @@ public:
             else if (b & 0x80)
                 partial_.clear(); // any other status byte aborts the SysEx
             else
+            {
                 partial_.push_back(b);
+                lastData_ = Clock::now();
+            }
         }
+    }
+
+    // Has a message begun but not ended?
+    bool receiving()
+    {
+        const std::lock_guard lock(mutex_);
+        return !partial_.empty();
+    }
+
+    // When SysEx data last arrived.
+    Clock::time_point lastData()
+    {
+        const std::lock_guard lock(mutex_);
+        return lastData_;
     }
 
     std::optional<Bytes> waitPop(Millis timeout)
@@ -63,37 +83,52 @@ private:
     std::mutex mutex_;
     std::condition_variable ready_;
     Bytes partial_;
+    Clock::time_point lastData_{};
     std::deque<Bytes> complete_;
 };
 
 struct FetchResult {
     std::optional<Patch> patch;
-    std::vector<Bytes> dump;   // the messages that made up the patch, as received
+    std::vector<Patch> bank;   // instead of patch, when a bank was requested
+    std::vector<Bytes> dump;   // the messages that made up the result, as received
     std::size_t unrelated = 0; // SysEx that was not part of the dump
-    std::string error;         // set when patch is empty
+    bool incomplete = false;   // timed out after a part had arrived
+    std::string error;         // empty if all went well
 };
 
-// Requests the edit buffer and blocks until it is complete, fails or times out.
-// Messages already queued in the sender go out first.
-inline FetchResult fetchEditBuffer(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox, Millis timeout)
+// Sends requests and blocks until the receiver has a complete dump, it fails or
+// nothing arrives for the length of the timeout; a bank takes over a second to
+// transmit. Messages already queued in the sender go out first.
+inline FetchResult fetchDump(std::vector<Bytes> requests, DumpReceiver &receiver, PacedSender &sender,
+                             SysexInbox &inbox, Millis timeout)
 {
     FetchResult r;
     while (sender.pending() > 0)
         if (!sender.pump(Clock::now()))
             inbox.waitPop(Millis(1));
     inbox.clear();
-    const auto receiver = driver.makeReceiver();
-    for (auto &m : driver.requestEditBuffer())
+    // A WIDI adapter holds back a 5-byte request until more data follows; at 15 bytes
+    // it does not. So push with a SysEx that every synth ignores (7D: non-commercial).
+    constexpr std::size_t kNotHeldBack = 15;
+    if (requests.back().size() < kNotHeldBack)
+    {
+        Bytes filler(kNotHeldBack, 0);
+        filler.front() = 0xF0;
+        filler[1] = 0x7D;
+        filler.back() = 0xF7;
+        requests.push_back(std::move(filler));
+    }
+    for (auto &m : requests)
         sender.enqueue(std::move(m));
 
-    const auto deadline = Clock::now() + timeout;
-    while (Clock::now() < deadline)
+    const auto start = Clock::now();
+    while (Clock::now() < std::max(start, inbox.lastData()) + timeout)
     {
         sender.pump(Clock::now());
         const auto m = inbox.waitPop(Millis(5));
         if (!m)
             continue;
-        auto step = receiver->feed(*m);
+        auto step = receiver.feed(*m);
         for (auto &reply : step.replies)
             sender.enqueue(std::move(reply));
         if (!step.consumed)
@@ -107,14 +142,31 @@ inline FetchResult fetchEditBuffer(const SynthDriver &driver, PacedSender &sende
             r.error = step.error;
             return r;
         }
-        if (step.patch)
+        if (step.patch || !step.bank.empty())
         {
             r.patch = std::move(step.patch);
+            r.bank = std::move(step.bank);
             return r;
         }
     }
     r.error = "timed out";
+    r.incomplete = !r.dump.empty() || inbox.receiving();
     return r;
+}
+
+inline FetchResult fetchEditBuffer(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox, Millis timeout)
+{
+    return fetchDump(driver.requestEditBuffer(), *driver.makeReceiver(), sender, inbox, timeout);
+}
+
+// Reads all voices of a bank. The edit buffer is not touched.
+inline FetchResult fetchBank(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox, std::size_t bank,
+                             Millis timeout)
+{
+    auto requests = driver.requestBank(bank);
+    if (requests.empty())
+        throw std::invalid_argument("this bank cannot be read in one go");
+    return fetchDump(std::move(requests), *driver.makeBankReceiver(), sender, inbox, timeout);
 }
 
 // Loads a stored voice into the edit buffer and reads it. If that fails, the edit
@@ -172,33 +224,46 @@ struct NoDumpError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// Decodes saved SysEx, e.g. a .syx file holding one dump. Throws if the data has
-// no complete, valid dump for this driver (including its channel).
-inline Patch decodeDump(const SynthDriver &driver, std::span<const std::uint8_t> sysex)
+// Decodes saved SysEx, e.g. a .syx file: all its voices, single or in banks, in
+// file order. Throws if a dump is damaged or if there is no complete one for this
+// driver (including its channel).
+inline std::vector<Patch> decodeVoices(const SynthDriver &driver, std::span<const std::uint8_t> sysex)
 {
     SysexInbox messages;
     messages.push(sysex);
-    const auto receiver = driver.makeReceiver();
+    std::vector<Patch> voices;
+    auto single = driver.makeReceiver();
+    const auto bank = driver.makeBankReceiver();
     while (const auto m = messages.waitPop(Millis(0)))
     {
-        auto step = receiver->feed(*m);
+        auto step = single->feed(*m);
+        if (!step.consumed)
+            step = bank->feed(*m);
         if (!step.error.empty())
             throw std::runtime_error(step.error);
         if (step.patch)
-            return std::move(*step.patch);
+        {
+            voices.push_back(std::move(*step.patch));
+            single = driver.makeReceiver();
+        }
+        for (auto &p : step.bank)
+            voices.push_back(std::move(p));
     }
-    throw NoDumpError("no complete voice dump found");
+    if (voices.empty())
+        throw NoDumpError("no complete voice dump found");
+    return voices;
 }
 
 using DriverFactory = std::function<std::unique_ptr<SynthDriver>(int deviceId)>;
 
 // Same, for a file that may come from a synth on any device id (channel).
-inline Patch decodeDumpFromAnyDevice(const DriverFactory &makeDriver, std::span<const std::uint8_t> sysex)
+inline std::vector<Patch> decodeVoicesFromAnyDevice(const DriverFactory &makeDriver,
+                                                    std::span<const std::uint8_t> sysex)
 {
     for (int id = 0; id < 16; ++id)
         try
         {
-            return decodeDump(*makeDriver(id), sysex);
+            return decodeVoices(*makeDriver(id), sysex);
         } catch (const NoDumpError &)
         {}
     throw NoDumpError("no complete voice dump found");

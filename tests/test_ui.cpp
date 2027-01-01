@@ -329,7 +329,7 @@ private slots:
         QVERIFY(message().contains("checksum error"));
         QVERIFY(file.resize(41));
         QVERIFY(!window_->openFile(path));
-        QVERIFY(message().contains("does not contain a single TX81Z voice"));
+        QVERIFY(message().contains("does not contain any complete TX81Z voice"));
         QVERIFY(!window_->openFile(dir.filePath("missing.syx")));
         QVERIFY(!window_->saveFile(dir.filePath("no/such/folder.syx")));
         QVERIFY(window_->isWindowModified());
@@ -408,6 +408,95 @@ private slots:
         choose(0, 1);
         QCOMPARE(voice(), "D32"); // still here, but not connected
         QVERIFY(message().contains("No answer"));
+        QVERIFY(!find<NoteKeyboard>("keyboard")->isEnabled());
+    }
+
+    void readsAndBrowsesBanks()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("bank.syx");
+        auto *list = find<QListWidget>("bankVoices");
+        auto *panel = find<QDockWidget>("bankPanel");
+        auto *button = find<QPushButton>("readBank");
+        const auto click = [&](int row) {
+            auto *item = list->item(row);
+            list->scrollToItem(item);
+            QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(item).center());
+            QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 5000);
+        };
+        const auto readBank = [&] {
+            button->click();
+            QVERIFY(!button->isEnabled());
+            QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 5000);
+        };
+        QVERIFY(!panel->isVisible());
+        find<QComboBox>("bank")->setCurrentIndex(1);
+        QVERIFY(!button->isEnabled()); // presets cannot be requested
+        find<QComboBox>("bank")->setCurrentIndex(0);
+
+        // From the synth; the voice being edited stays, here and there.
+        read();
+        control<QSpinBox>("op1.level")->setValue(77);
+        readBank();
+        QVERIFY(panel->isVisible());
+        QCOMPARE(list->count(), 32);
+        QCOMPARE(list->item(6)->text(), "I07  I7");
+        QCOMPARE(voice(), "LatelyTest");
+        QVERIFY(find<NoteKeyboard>("keyboard")->isEnabled());
+        read();
+        QCOMPARE(asked_, 0);
+
+        // A click loads a voice and sends it.
+        answer_ = MainWindow::Answer::Cancel;
+        click(6);
+        QCOMPARE(asked_, 1);
+        QCOMPARE(voice(), "LatelyTest");
+        answer_ = MainWindow::Answer::Discard;
+        click(6);
+        QCOMPARE(voice(), "I7");
+        QCOMPARE(control<QSpinBox>("op1.level")->value(), 6);
+        QVERIFY(message().startsWith("The synth has the voice"));
+        control<QSpinBox>("op1.level")->setValue(7);
+        undo()->trigger();
+        read();
+        QCOMPARE(voice(), "I7");
+        QCOMPARE(asked_, 2);
+        if (const auto shot = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !shot.isEmpty())
+            QVERIFY(window_->grab().save(shot + "bank.png"));
+
+        QVERIFY(window_->saveBankFile(path));
+        QCOMPARE(QFileInfo(path).size(), 4104);
+        QVERIFY(!window_->saveBankFile(dir.filePath("no/such/folder.syx")));
+
+        // A failure keeps the list.
+        choose("Silent");
+        readBank();
+        QVERIFY(message().contains("No answer"));
+        QCOMPARE(list->count(), 32);
+
+        // From a file, without a synth.
+        init();
+        list = find<QListWidget>("bankVoices");
+        QVERIFY(window_->openFile(path));
+        QCOMPARE(list->count(), 32);
+        QCOMPARE(list->item(31)->text(), "32  I32");
+        QVERIFY(voice().isEmpty());
+        click(31);
+        QCOMPARE(voice(), "I32");
+        QVERIFY(message().contains("Use Send voice"));
+        send();
+        click(0);
+        QVERIFY(message().startsWith("The synth has the voice"));
+        QCOMPARE(voice(), "I1");
+
+        // A synth connected only for its bank is not assumed to have the window's voice.
+        init();
+        QVERIFY(window_->openFile(path));
+        list = find<QListWidget>("bankVoices");
+        click(3);
+        button = find<QPushButton>("readBank");
+        readBank();
+        QCOMPARE(voice(), "I4");
         QVERIFY(!find<NoteKeyboard>("keyboard")->isEnabled());
     }
 

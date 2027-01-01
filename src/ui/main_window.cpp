@@ -28,6 +28,27 @@ void fill(QComboBox &box, const std::vector<std::string> &names)
     box.setCurrentIndex(box.findText(current));
 }
 
+QString displayName(const Patch &patch)
+{
+    return QString::fromStdString(printable(patch.name()));
+}
+
+// Leaves an existing file alone unless all goes well. Returns the error, if any.
+QString writeFile(const QString &path, const QByteArray &data)
+{
+    QSaveFile file(path);
+    if (file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit())
+        return {};
+    return file.errorString();
+}
+
+QString suggestedFile(const QString &directory, QString name, const QString &fallback)
+{
+    name = name.trimmed();
+    name.replace(QRegularExpression(R"([<>:"/\\|?*.])"), "_");
+    return QDir(directory).filePath((name.isEmpty() ? fallback : name) + ".syx");
+}
+
 } // namespace
 
 MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFactory makeDriver, MidiBackend backend,
@@ -70,6 +91,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     layout->addWidget(pages_, 1);
     layout->addWidget(buildKeyboard());
     setCentralWidget(central);
+    buildBankPanel();
 
     connect(&editor_, &PatchEditor::loaded, this, [this] {
         const auto &patch = *editor_.patch();
@@ -114,6 +136,17 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
         message_->setText(tr("The synth has the voice. Changes are sent to its edit buffer as you make them."));
         setState(false, true);
     });
+    connect(worker_, &MidiWorker::bankRead, this,
+            [this](const std::shared_ptr<std::vector<Patch>> &voices, const QByteArray &dump, bool newConnection) {
+                const auto &bank = device_->banks[static_cast<std::size_t>(bank_->currentIndex())];
+                showBank(std::move(*voices), dump, tr("Bank %1").arg(QString::fromStdString(bank.name)),
+                         QString::fromStdString(bank.id));
+                bankFromSynth_ = true;
+                message_->setText(tr("Read the bank. Click a voice to load it; this replaces the voice in the synth's "
+                                     "edit buffer, not a stored one."));
+                // A synth that was just connected need not have the window's voice.
+                setState(false, live_ && !newConnection);
+            });
     connect(worker_, &MidiWorker::failed, this, &MainWindow::showFailure);
     thread_.start();
 
@@ -184,9 +217,16 @@ QWidget *MainWindow::buildSelectBar()
     bank_->setObjectName("bank");
     number_ = new QSpinBox;
     number_->setObjectName("number");
+    readBank_ = new QPushButton(tr("Read ban&k"));
+    readBank_->setObjectName("readBank");
     const auto fitRange = [this](int bank) {
-        if (bank >= 0)
-            number_->setRange(1, device_->banks[static_cast<std::size_t>(bank)].size);
+        if (bank < 0)
+            return;
+        number_->setRange(1, device_->banks[static_cast<std::size_t>(bank)].size);
+        const bool readable = !makeDriver_(0)->requestBank(static_cast<std::size_t>(bank)).empty();
+        readBank_->setEnabled(readable);
+        readBank_->setToolTip(readable ? tr("Reads all voices of this bank, to browse them or save them to a file")
+                                       : tr("The synth cannot send this bank in one go"));
     };
     connect(bank_, &QComboBox::currentIndexChanged, this, fitRange);
     for (const auto &b : device_->banks)
@@ -199,12 +239,38 @@ QWidget *MainWindow::buildSelectBar()
     load->setObjectName("load");
     load->setToolTip(tr("Selects this voice on the synth and reads it"));
     connect(load, &QPushButton::clicked, this, &MainWindow::selectVoice);
+    connect(readBank_, &QPushButton::clicked, this, &MainWindow::readBank);
     for (QWidget *w :
          {static_cast<QWidget *>(bankLabel), static_cast<QWidget *>(bank_), static_cast<QWidget *>(numberLabel),
-          static_cast<QWidget *>(number_), static_cast<QWidget *>(load)})
+          static_cast<QWidget *>(number_), static_cast<QWidget *>(load), static_cast<QWidget *>(readBank_)})
         layout->addWidget(w);
     selectBar_->setVisible(!device_->banks.empty());
     return selectBar_;
+}
+
+// Hidden until a bank is opened or read.
+void MainWindow::buildBankPanel()
+{
+    auto *content = new QWidget;
+    auto *layout = new QVBoxLayout(content);
+    bankList_ = new QListWidget;
+    bankList_->setObjectName("bankVoices");
+    bankList_->setAccessibleName(tr("Voices in the bank"));
+    layout->addWidget(bankList_);
+    auto *save = new QPushButton(tr("Save &bank as..."));
+    layout->addWidget(save);
+    connect(save, &QPushButton::clicked, this, &MainWindow::saveBankAs);
+    const auto load = [this](QListWidgetItem *item) { loadBankVoice(bankList_->row(item)); };
+    connect(bankList_, &QListWidget::itemClicked, this, load);
+    connect(bankList_, &QListWidget::itemActivated, this, load); // Enter
+
+    bankPanel_ = new QDockWidget;
+    bankPanel_->setObjectName("bankPanel");
+    bankPanel_->setFeatures(QDockWidget::DockWidgetClosable);
+    bankPanel_->setAllowedAreas(Qt::LeftDockWidgetArea);
+    bankPanel_->setWidget(content);
+    addDockWidget(Qt::LeftDockWidgetArea, bankPanel_);
+    bankPanel_->hide();
 }
 
 // One tab per page and one box per group, in the order of the description.
@@ -395,6 +461,49 @@ void MainWindow::selectVoice()
                                number = number_->value() - 1] { w->selectVoice(c, bank, number); });
 }
 
+void MainWindow::readBank()
+{
+    if (!checkPorts())
+        return;
+    setState(true, live_);
+    message_->setText(tr("Reading the bank..."));
+    QMetaObject::invokeMethod(worker_,
+                              [w = worker_, c = connection(), bank = static_cast<std::size_t>(bank_->currentIndex())] {
+                                  w->readBank(c, bank);
+                              });
+}
+
+// prefix: put before the voice numbers.
+void MainWindow::showBank(std::vector<Patch> voices, const QByteArray &dump, const QString &name, const QString &prefix)
+{
+    bankVoices_ = std::move(voices);
+    bankDump_ = dump;
+    bankName_ = name;
+    bankFromSynth_ = false;
+    bankList_->clear();
+    for (std::size_t i = 0; i < bankVoices_.size(); ++i)
+        bankList_->addItem(prefix + QString("%1  ").arg(i + 1, 2, 10, QChar('0')) + displayName(bankVoices_[i]));
+    bankPanel_->setWindowTitle(name);
+    bankPanel_->show();
+}
+
+void MainWindow::loadBankVoice(int row)
+{
+    // A double click also arrives here a second time, while the voice is being sent.
+    if (busy_ || row < 0 || !mayDiscardChanges())
+        return;
+    const auto &patch = bankVoices_[static_cast<std::size_t>(row)];
+    file_.clear();
+    editor_.load(patch);
+    if (live_ || bankFromSynth_)
+        sendVoice();
+    else
+    {
+        message_->setText(tr("Opened %1. Use Send voice to hear it on the synth.").arg(displayName(patch)));
+        setState(false, false);
+    }
+}
+
 // Takes over a voice that the synth has in its edit buffer.
 void MainWindow::showVoice(const Patch &patch, const QString &message)
 {
@@ -444,6 +553,7 @@ void MainWindow::setState(bool busy, bool live)
     send_->setEnabled(voice && !busy);
     read_->setEnabled(!busy);
     selectBar_->setEnabled(!busy);
+    bankPanel_->widget()->setEnabled(!busy);
     save_->setEnabled(voice);
     saveAs_->setEnabled(voice);
     menuBar()->setEnabled(!busy);
@@ -476,26 +586,27 @@ bool MainWindow::mayDiscardChanges()
 
 void MainWindow::chooseFileToOpen()
 {
-    const auto path =
-        QFileDialog::getOpenFileName(this, tr("Open voice"), directory_, tr("SysEx files (*.syx);;All files (*)"));
+    const auto path = QFileDialog::getOpenFileName(this, tr("Open voice or bank"), directory_,
+                                                   tr("SysEx files (*.syx);;All files (*)"));
     if (!path.isEmpty())
         openFile(path);
 }
 
 bool MainWindow::openFile(const QString &path)
 {
-    std::optional<Patch> patch;
+    std::vector<Patch> voices;
+    QByteArray content;
     try
     {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly))
             throw std::runtime_error(file.errorString().toStdString());
-        const auto content = file.read(1 << 20); // far more than any voice
-        patch = decodeDumpFromAnyDevice(makeDriver_, {reinterpret_cast<const std::uint8_t *>(content.constData()),
-                                                      static_cast<std::size_t>(content.size())});
+        content = file.read(1 << 20); // far more than any bank
+        voices = decodeVoicesFromAnyDevice(makeDriver_, {reinterpret_cast<const std::uint8_t *>(content.constData()),
+                                                         static_cast<std::size_t>(content.size())});
     } catch (const NoDumpError &)
     {
-        message_->setText(tr("%1 does not contain a single %2 voice. Banks are not supported yet.")
+        message_->setText(tr("%1 does not contain any complete %2 voice.")
                               .arg(QFileInfo(path).fileName(), QString::fromStdString(device_->model)));
         return false;
     } catch (const std::exception &e)
@@ -503,11 +614,19 @@ bool MainWindow::openFile(const QString &path)
         message_->setText(tr("Cannot open %1: %2").arg(QFileInfo(path).fileName(), QString::fromStdString(e.what())));
         return false;
     }
+    if (voices.size() > 1)
+    {
+        const auto name = QFileInfo(path).fileName();
+        directory_ = QFileInfo(path).absolutePath();
+        message_->setText(tr("Opened %1 with %2 voices. Click one to load it.").arg(name).arg(voices.size()));
+        showBank(std::move(voices), content, name, {});
+        return true;
+    }
     if (!mayDiscardChanges())
         return false;
     file_ = path;
     directory_ = QFileInfo(path).absolutePath();
-    editor_.load(*patch);
+    editor_.load(voices.front());
     if (live_)
         sendVoice();
     else
@@ -527,11 +646,7 @@ bool MainWindow::saveAs()
 {
     auto suggestion = file_;
     if (suggestion.isEmpty())
-    {
-        auto name = QString::fromStdString(editor_.patch()->name()).trimmed();
-        name.replace(QRegularExpression(R"([<>:"/\\|?*.])"), "_");
-        suggestion = QDir(directory_).filePath((name.isEmpty() ? tr("voice") : name) + ".syx");
-    }
+        suggestion = suggestedFile(directory_, displayName(*editor_.patch()), tr("voice"));
     const auto path =
         QFileDialog::getSaveFileName(this, tr("Save voice"), suggestion, tr("SysEx files (*.syx);;All files (*)"));
     return !path.isEmpty() && saveFile(path);
@@ -539,14 +654,12 @@ bool MainWindow::saveAs()
 
 bool MainWindow::saveFile(const QString &path)
 {
-    QSaveFile file(path); // leaves an existing file alone unless all goes well
-    bool ok = file.open(QIODevice::WriteOnly);
+    QByteArray dump;
     for (const auto &m : makeDriver_(channel_->value() - 1)->encodeEditBuffer(*editor_.patch()))
-        ok = ok && file.write(reinterpret_cast<const char *>(m.data()), static_cast<qint64>(m.size())) ==
-                       static_cast<qint64>(m.size());
-    if (!ok || !file.commit())
+        dump.append(reinterpret_cast<const char *>(m.data()), static_cast<qsizetype>(m.size()));
+    if (const auto error = writeFile(path, dump); !error.isEmpty())
     {
-        message_->setText(tr("Cannot save %1: %2").arg(QFileInfo(path).fileName(), file.errorString()));
+        message_->setText(tr("Cannot save %1: %2").arg(QFileInfo(path).fileName(), error));
         return false;
     }
     file_ = path;
@@ -554,6 +667,30 @@ bool MainWindow::saveFile(const QString &path)
     editor_.undoStack().setClean();
     message_->setText(tr("Saved %1.").arg(QFileInfo(path).fileName()));
     updateTitle();
+    return true;
+}
+
+void MainWindow::saveBankAs()
+{
+    auto name = bankName_;
+    if (name.endsWith(".syx", Qt::CaseInsensitive))
+        name.chop(4);
+    const auto path = QFileDialog::getSaveFileName(this, tr("Save bank"), suggestedFile(directory_, name, tr("bank")),
+                                                   tr("SysEx files (*.syx);;All files (*)"));
+    if (!path.isEmpty())
+        saveBankFile(path);
+}
+
+// Writes the bank exactly as it was read, including data this program does not know.
+bool MainWindow::saveBankFile(const QString &path)
+{
+    if (const auto error = writeFile(path, bankDump_); !error.isEmpty())
+    {
+        message_->setText(tr("Cannot save %1: %2").arg(QFileInfo(path).fileName(), error));
+        return false;
+    }
+    directory_ = QFileInfo(path).absolutePath();
+    message_->setText(tr("Saved the bank as %1.").arg(QFileInfo(path).fileName()));
     return true;
 }
 

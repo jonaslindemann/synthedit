@@ -1,6 +1,7 @@
 // Tests request/reply handling against a simulated TX81Z; needs no hardware.
 #include <fstream>
 #include <iostream>
+#include <thread>
 
 #include "fake_tx81z.hpp"
 
@@ -73,7 +74,9 @@ int main(int argc, char **argv)
     Bytes file;
     for (const auto &m : before.dump)
         file.insert(file.end(), m.begin(), m.end());
-    const auto loaded = decodeDump(driver, file);
+    const auto voices = decodeVoices(driver, file);
+    CHECK(voices.size() == 1);
+    const auto loaded = voices[0];
     CHECK(differences(loaded, *before.patch).empty());
     synth.patch = Patch(device);
     for (auto &m : driver.encodeEditBuffer(loaded))
@@ -135,16 +138,112 @@ int main(int argc, char **argv)
     using Error = std::runtime_error;
     auto bad = file;
     bad[60] ^= 1;
-    CHECK(throws<Error>([&] { decodeDump(driver, bad); }));
-    CHECK(throws<Error>([&] { decodeDump(driver, std::span(file).first(41)); }));
-    CHECK(throws<Error>([&] { decodeDump(Yamaha4OpDriver(device, 3), file); }));
-    CHECK(throws<Error>([&] { decodeDump(driver, Bytes{}); }));
+    CHECK(throws<Error>([&] { decodeVoices(driver, bad); }));
+    CHECK(throws<Error>([&] { decodeVoices(driver, std::span(file).first(41)); }));
+    CHECK(throws<Error>([&] { decodeVoices(Yamaha4OpDriver(device, 3), file); }));
+    CHECK(throws<Error>([&] { decodeVoices(driver, Bytes{}); }));
 
     // ... unless any channel will do.
     const DriverFactory anyDriver = [&](int id) { return std::make_unique<Yamaha4OpDriver>(device, id); };
-    CHECK(differences(decodeDumpFromAnyDevice(anyDriver, file), loaded).empty());
-    CHECK(throws<Error>([&] { decodeDumpFromAnyDevice(anyDriver, bad); }));
-    CHECK(throws<NoDumpError>([&] { decodeDumpFromAnyDevice(anyDriver, std::span(file).first(41)); }));
+    CHECK(differences(decodeVoicesFromAnyDevice(anyDriver, file).at(0), loaded).empty());
+    CHECK(throws<Error>([&] { decodeVoicesFromAnyDevice(anyDriver, bad); }));
+    CHECK(throws<NoDumpError>([&] { decodeVoicesFromAnyDevice(anyDriver, std::span(file).first(41)); }));
+
+    // A bank, each parameter at its maximum in a voice of its own and everything the
+    // description leaves out (sustain, portamento, chorus, pitch EG) in the others.
+    std::vector<Patch> packed;
+    for (const auto &p : device->parameters)
+    {
+        packed.emplace_back(device);
+        packed.back().setName(p.id);
+        packed.back().set(p, p.max);
+    }
+    for (const std::size_t i : {68, 69, 70, 87, 88, 89, 90, 91, 92})
+    {
+        packed.emplace_back(device);
+        auto vced = packed.back().block("vced");
+        vced[i] = i < 71 ? 1 : 99;
+        packed.back().setBlock("vced", vced);
+    }
+    while (packed.size() % 32 != 0)
+        packed.emplace_back(device);
+    Bytes banks;
+    for (std::size_t i = 0; i < packed.size(); i += 32)
+    {
+        const auto first = packed.begin() + static_cast<std::ptrdiff_t>(i);
+        const auto m = FakeTx81z::packBank({first, first + 32}, 2);
+        CHECK(m.size() == 4104);
+        banks.insert(banks.end(), m.begin(), m.end());
+    }
+    auto unpacked = decodeVoices(driver, banks);
+    CHECK(unpacked.size() == packed.size());
+    for (std::size_t i = 0; i < packed.size(); ++i)
+        CHECK(differences(packed[i], unpacked[i]).empty());
+
+    // Files may mix banks and single voices.
+    auto mixed = file;
+    mixed.insert(mixed.end(), banks.begin(), banks.begin() + 4104);
+    mixed.insert(mixed.end(), file.begin(), file.end());
+    unpacked = decodeVoicesFromAnyDevice(anyDriver, mixed);
+    CHECK(unpacked.size() == 34 && differences(unpacked.front(), loaded).empty());
+    CHECK(differences(unpacked.back(), loaded).empty() && differences(unpacked[1], packed[0]).empty());
+    bad = mixed;
+    bad[1000] ^= 1;
+    CHECK(throws<Error>([&] { decodeVoices(driver, bad); }));
+    bad = banks;
+    bad.erase(bad.begin() + 1000);
+    CHECK(throws<Error>([&] { decodeVoices(driver, bad); }));
+
+    // Reading the internal bank leaves the edit buffer alone.
+    const auto edited = synth.patch;
+    auto bank = fetchBank(driver, sender, inbox, 0, Millis(2000));
+    CHECK(bank.error.empty() && bank.bank.size() == 32 && bank.dump.size() == 1);
+    for (int i = 0; i < 32; ++i)
+        CHECK(differences(bank.bank[static_cast<std::size_t>(i)], synth.stored(i)).empty());
+    CHECK(differences(edited, synth.patch).empty());
+    CHECK(throws([&] { fetchBank(driver, sender, inbox, 1, Millis(100)); }));
+    synth.corrupt = true;
+    CHECK(fetchBank(driver, sender, inbox, 0, Millis(2000)).error == "checksum error");
+    synth.corrupt = false;
+
+    // The timeout counts from the last data, as a bank may take longer than that.
+    struct SlowSynth : MidiTransport {
+        SysexInbox &inbox;
+        Bytes dump;
+        std::size_t stopAt;
+        std::thread thread;
+        SlowSynth(SysexInbox &i, Bytes d, std::size_t stop) : inbox(i), dump(std::move(d)), stopAt(stop)
+        {}
+        ~SlowSynth() override
+        {
+            if (thread.joinable())
+                thread.join();
+        }
+        void send(std::span<const std::uint8_t>) override
+        {
+            if (thread.joinable())
+                return;
+            thread = std::thread([this] {
+                for (std::size_t i = 0; i < stopAt; i += 256)
+                {
+                    std::this_thread::sleep_for(Millis(40));
+                    inbox.push(std::span(dump).subspan(i, std::min<std::size_t>(256, dump.size() - i)));
+                }
+            });
+        }
+    };
+    for (const std::size_t stopAt : {4104, 2048})
+    {
+        SlowSynth slow(inbox, {banks.begin(), banks.begin() + 4104}, stopAt);
+        PacedSender slowSender(slow, Millis(0));
+        bank = fetchBank(driver, slowSender, inbox, 0, Millis(300));
+        CHECK(bank.bank.size() == (stopAt == 4104 ? 32u : 0u) && bank.incomplete == (stopAt != 4104));
+    }
+
+    // Damaged voices can be listed.
+    Patch damaged(device);
+    CHECK(countOutOfRange(damaged) == 4); // release rates start at 1
+    CHECK(printable("a\x01\x7f b") == "a?? b");
 
     // Failures are told apart.
     synth.corrupt = true;
@@ -152,10 +251,10 @@ int main(int argc, char **argv)
     synth.corrupt = false;
     synth.acedOnly = true;
     auto failed = fetchEditBuffer(driver, sender, inbox, Millis(100));
-    CHECK(!failed.patch && failed.error == "timed out" && failed.dump.size() == 1);
+    CHECK(!failed.patch && failed.error == "timed out" && failed.incomplete);
     synth.silent = true;
     failed = fetchEditBuffer(driver, sender, inbox, Millis(100));
-    CHECK(!failed.patch && failed.error == "timed out" && failed.dump.empty());
+    CHECK(!failed.patch && failed.error == "timed out" && !failed.incomplete);
 
     std::cout << "OK\n";
 }

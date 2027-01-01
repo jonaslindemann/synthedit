@@ -22,7 +22,9 @@ public:
     void readVoice(const Connection &connection);
     // Same, but first loads a stored voice into the edit buffer.
     void selectVoice(const Connection &connection, std::size_t bank, int number);
-    // Same, but sends this voice first and checks that it arrived.
+    // Reads all voices of a bank; the edit buffer is not touched.
+    void readBank(const Connection &connection, std::size_t bank);
+    // Like readVoice, but sends this voice first and checks that it arrived.
     void sendVoice(const Connection &connection, const synth::Patch &patch);
     // Edits; ignored when not connected.
     void queueVoice(const synth::Patch &patch);
@@ -36,6 +38,8 @@ signals:
     void voiceRead(std::shared_ptr<synth::Patch> patch);
     void voiceSelected(std::shared_ptr<synth::Patch> patch);
     void voiceSent();
+    // dump: as received. newConnection: the ports were opened for this.
+    void bankRead(std::shared_ptr<std::vector<synth::Patch>> voices, const QByteArray &dump, bool newConnection);
     void failed(const QString &message);
 
 private:
@@ -51,8 +55,9 @@ private:
     std::unique_ptr<synth::MidiTransport> transport_;
     std::unique_ptr<synth::PacedSender> sender_;
 
-    void connectPorts(const Connection &connection);
-    std::optional<synth::Patch> take(synth::FetchResult result); // reports the failure if empty
+    bool connectPorts(const Connection &connection); // false: they were open already
+    // Reports a failure; returns false then.
+    bool check(const synth::FetchResult &result);
     void pump();
     void disconnectPorts();
 };

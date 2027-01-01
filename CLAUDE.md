@@ -9,13 +9,18 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Done: Qt-free core, TX81Z edit-buffer driver, TX81Z description (96 parameters),
   simulated round-trip test (passes; clean with -Wall -Wextra, ASan and UBSan),
   Windows command-line tool with libremidi port code, Qt UI (live edits, undo, note
-  keyboard, voice names, .syx files, loading stored voices).
+  keyboard, voice names, .syx files with one or many voices, loading stored voices,
+  reading the internal bank).
 - Works on a real TX81Z over WIDI (2027-01-01, channel 1), all of the UI and, verified
   by read-back: reading the edit buffer, selecting stored voices from every bank
   (names match the manual, settings restored), changing one VCED (op1.level) and one
   ACED (op1.waveform) parameter, and sending a whole voice.
-- Missing: SQLite librarian, TX81Z banks (VMEM) and
-  performances (PCED/PMEM), JV and Proteus drivers.
+- Reading the internal bank works on the real TX81Z with `tx81z_cli`; the UI's bank
+  panel is tested only against the simulated synth. Unpacking was compared with six
+  voices loaded one by one: a valid voice is identical, and five damaged ones differ
+  only where the synth forces values into range while loading.
+- Missing: SQLite librarian, writing banks to the synth (replaces all 32 stored
+  voices), TX81Z performances (PCED/PMEM), JV and Proteus drivers.
 
 ## Build and test
 
@@ -45,13 +50,15 @@ depend only on `core`.
   - `synthcore.hpp`: DeviceDescription, Patch, DumpReceiver, VoiceSelector,
     SynthDriver, DriverRegistry, MidiTransport, PacedSender
   - `midi_session.hpp`: SysexInbox (reassembles SysEx, thread-safe),
-    fetchEditBuffer, selectVoice, decodeDump, value parsing and patch comparison
+    fetchEditBuffer, fetchBank, selectVoice, decodeVoices, value parsing and patch
+    comparison
   - `midi_ports.hpp`: interface for listing and opening ports
 - `src/devices/`: one driver per protocol family, one JSON description per device
-  - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED, voice selection)
+  - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED, VMEM, voice selection)
   - `tx81z.json`: parameters and banks; operators use a template with instances
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
-- `src/cli/`: `tx81z_cli` (list, params, get, select, set, send); Windows only
+- `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, set, send);
+  Windows only
 - `src/ui/`: Qt UI. MainWindow builds the controls from the description (`page` =
   tab, `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does
   all MIDI on its own thread. NoteKeyboard plays notes from the computer keyboard
@@ -78,6 +85,8 @@ depend only on `core`.
   are edits sent. A failure ends that but keeps the voice in the window.
 - Selecting a stored voice: see Selector in the Yamaha driver. It reads the
   synth's settings first, changes them only if needed and always puts them back.
+- A bank is saved as the SysEx it came in, not packed again. Editing a voice from it
+  does not change the bank.
 - Renaming sends the whole voice, which is confirmed on hardware; name bytes as
   parameter changes are not.
 
@@ -92,7 +101,12 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 - Parameter change `F0 43 1n gg pp dd F7`, gg = 12 (VCED) or 13 (ACED).
 - Operator 1 has no EG shift (excluded in the JSON).
 - Edisyn notes manual errors: the PCED group is 10 hex, and the VMEM header size
-  byte is 20 hex, not 10.
+  byte is 20 hex, not 10 (confirmed on the real synth).
+- Bank request `F0 43 2n 04 F7`, internal bank only: 32 x 128 packed bytes with both
+  VCED and ACED. Takes 1.4 s, so fetchDump's timeout counts from the last data.
+- The WIDI adapter holds back a 5-byte SysEx until more data follows (a 15-byte one
+  goes out at once). fetchDump therefore sends a filler `F0 7D ... F7` after a short
+  request. Not measured for the 7-byte parameter changes.
 - Voices are selected by program change, which goes through a user-editable table
   (request/bulk tag `LM  8976S1`, 128 x 2 bytes, 0-159 = I01-D32) and is ignored if
   "P. Change" (system setup `LM  8976S0`, byte 3: 0 off, 1 common, 2 individual) is
@@ -118,5 +132,5 @@ Checked against Edisyn's source and, where legible, the Yamaha manual:
 
 ## Next step
 
-The librarian: TX81Z banks (VMEM) and a SQLite store. The TX81Z is connected
-through the WIDI Uhost.
+The SQLite store for voices from files and banks. The TX81Z is connected through the
+WIDI Uhost.

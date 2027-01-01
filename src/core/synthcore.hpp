@@ -266,6 +266,25 @@ private:
     std::map<std::string, Bytes> data_;
 };
 
+// A name from a damaged or foreign voice may contain control characters.
+inline std::string printable(std::string s)
+{
+    for (auto &c : s)
+        if (c < 32 || c >= 127)
+            c = '?';
+    return s;
+}
+
+// How many parameters have a value the synth's own editor could not produce.
+inline std::size_t countOutOfRange(const Patch &patch)
+{
+    const auto &all = patch.device().parameters;
+    return static_cast<std::size_t>(std::count_if(all.begin(), all.end(), [&](const ParameterDef &p) {
+        const int v = patch.get(p);
+        return v < p.min || v > p.max;
+    }));
+}
+
 // --------------------------------------------------------------------- Driver
 
 // State of one dump in progress. Keeping it out of the driver lets a handshake
@@ -275,7 +294,8 @@ public:
     struct Result {
         bool consumed = false;      // false: message was not for this receiver
         std::vector<Bytes> replies; // send these back (ACK, next request...)
-        std::optional<Patch> patch; // set when the dump is complete
+        std::optional<Patch> patch; // set when the dump of a voice is complete
+        std::vector<Patch> bank;    // set when the dump of a bank is complete
         std::string error;          // checksum failure etc.; caller may retry
     };
     virtual ~DumpReceiver() = default;
@@ -313,6 +333,9 @@ public:
     virtual const DeviceDescription &description() const = 0;
     virtual std::vector<Bytes> requestEditBuffer() const = 0;
     virtual std::unique_ptr<DumpReceiver> makeReceiver() const = 0;
+    // Asks for all voices of a bank at once. Empty if the synth cannot do that.
+    virtual std::vector<Bytes> requestBank(std::size_t bank) const = 0;
+    virtual std::unique_ptr<DumpReceiver> makeBankReceiver() const = 0;
     virtual std::vector<Bytes> encodeEditBuffer(const Patch &) const = 0;
     virtual Bytes encodeParameterChange(const Patch &, const ParameterDef &) const = 0;
     // current: the edit buffer, which the selected voice will replace.

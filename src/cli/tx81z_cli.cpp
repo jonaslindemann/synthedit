@@ -13,8 +13,10 @@ namespace {
 constexpr const char *kUsage = R"(Usage:
   tx81z_cli list                        list MIDI ports
   tx81z_cli params                      list parameter ids and ranges
+  tx81z_cli voices FILE                 list the voices in a .syx file
   tx81z_cli get [options]               read the current voice, print its name
   tx81z_cli select BANK N [options]     load a stored voice, e.g. select A 5, and read it
+  tx81z_cli bank [options]              read and list the internal bank (I)
   tx81z_cli set PARAM VALUE [options]   change one parameter, then read it back
   tx81z_cli send FILE [options]         load a saved voice, then read it back
 
@@ -25,10 +27,10 @@ Options:
   --channel N    the TX81Z's basic receive channel, 1-16 (default 1)
   --timeout MS   how long to wait for a dump (default 3000)
   --all          get, select: also print every parameter
-  --save FILE    get, select: write the received SysEx to FILE
+  --save FILE    get, select, bank: write the received SysEx to FILE
                  send: first save the voice that is about to be replaced
 
-set, send and select change the edit buffer only; stored voices are not touched.
+get and bank change nothing. set, send and select change the edit buffer only; stored voices are not touched.
 )";
 
 struct UsageError : std::runtime_error {
@@ -154,7 +156,7 @@ int listParameters(const DeviceDescription &device)
     return 0;
 }
 
-Patch loadVoice(const std::shared_ptr<const DeviceDescription> &device, const std::string &path)
+std::vector<Patch> loadVoices(const std::shared_ptr<const DeviceDescription> &device, const std::string &path)
 {
     std::ifstream file(path, std::ios::binary);
     if (!file)
@@ -162,10 +164,21 @@ Patch loadVoice(const std::shared_ptr<const DeviceDescription> &device, const st
     const Bytes data{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     try
     {
-        return decodeDumpFromAnyDevice([&](int id) { return std::make_unique<Yamaha4OpDriver>(device, id); }, data);
+        return decodeVoicesFromAnyDevice([&](int id) { return std::make_unique<Yamaha4OpDriver>(device, id); }, data);
     } catch (const std::runtime_error &e)
     {
         throw std::runtime_error(path + ": " + e.what());
+    }
+}
+
+void listVoices(const std::vector<Patch> &voices)
+{
+    for (std::size_t i = 0; i < voices.size(); ++i)
+    {
+        std::cout << (i < 9 ? "  0" : "  ") << i + 1 << "  " << printable(voices[i].name());
+        if (const auto bad = countOutOfRange(voices[i]))
+            std::cout << "  (" << bad << " values out of range)";
+        std::cout << "\n";
     }
 }
 
@@ -182,11 +195,11 @@ void saveDump(const std::vector<Bytes> &dump, const std::string &path)
 
 void explainFailure(const FetchResult &r, const Options &o)
 {
-    std::cerr << "No voice received: " << r.error << "\n";
+    std::cerr << "Nothing received: " << r.error << "\n";
     if (r.error != "timed out")
         return;
-    if (!r.dump.empty())
-        std::cerr << "Only part of the dump arrived (" << r.dump.size() << " message).\n";
+    if (r.incomplete)
+        std::cerr << "Only part of the dump arrived.\n";
     else if (r.unrelated > 0)
         std::cerr << r.unrelated << " other SysEx message(s) arrived. Is the synth on channel " << o.channel << "?\n";
     else
@@ -202,16 +215,16 @@ try
 {
     const auto o = parseOptions(argc, argv);
     const std::string command = o.args.empty() ? "" : o.args[0];
-    const std::map<std::string, std::size_t> commands{{"list", 1}, {"params", 1}, {"get", 1},
-                                                      {"set", 3},  {"send", 2},   {"select", 3}};
+    const std::map<std::string, std::size_t> commands{{"list", 1}, {"params", 1}, {"get", 1},  {"set", 3},
+                                                      {"send", 2}, {"select", 3}, {"bank", 1}, {"voices", 2}};
     const auto known = commands.find(command);
     if (known == commands.end() || o.args.size() != known->second)
         throw UsageError(command.empty() ? "no command given" : "bad command or arguments");
     const bool reads = command == "get" || command == "select";
     if (o.all && !reads)
         throw UsageError("--all only works with get and select");
-    if (!o.save.empty() && !reads && command != "send")
-        throw UsageError("--save only works with get, select and send");
+    if (!o.save.empty() && !reads && command != "send" && command != "bank")
+        throw UsageError("--save only works with get, select, bank and send");
     if (command == "list")
         return listPorts();
 
@@ -222,6 +235,11 @@ try
         std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(json)));
     if (command == "params")
         return listParameters(*device);
+    if (command == "voices")
+    {
+        listVoices(loadVoices(device, o.args[1]));
+        return 0;
+    }
 
     // Validate the edit or file before touching any MIDI port.
     const ParameterDef *param = nullptr;
@@ -247,7 +265,13 @@ try
     }
     std::optional<Patch> loaded;
     if (command == "send")
-        loaded = loadVoice(device, o.args[1]);
+    {
+        const auto voices = loadVoices(device, o.args[1]);
+        if (voices.size() != 1)
+            throw std::runtime_error(o.args[1] + " holds " + std::to_string(voices.size()) +
+                                     " voices; send needs a file with one");
+        loaded = voices.front();
+    }
 
     const Yamaha4OpDriver driver(device, o.channel - 1);
     SysexInbox inbox;
@@ -259,6 +283,20 @@ try
     PacedSender sender(transport, device->messageGap);
     const Millis timeout(o.timeoutMs);
 
+    if (command == "bank")
+    {
+        const auto r = fetchBank(driver, sender, inbox, 0, timeout);
+        if (!r.error.empty())
+        {
+            explainFailure(r, o);
+            return 1;
+        }
+        listVoices(r.bank);
+        if (!o.save.empty())
+            saveDump(r.dump, o.save);
+        return 0;
+    }
+
     const auto before = command == "select" ? selectVoice(driver, sender, inbox, bank, number, timeout)
                                             : fetchEditBuffer(driver, sender, inbox, timeout);
     if (!before.patch)
@@ -266,7 +304,7 @@ try
         explainFailure(before, o);
         return 1;
     }
-    std::cout << "Voice: " << before.patch->name() << "\n";
+    std::cout << "Voice: " << printable(before.patch->name()) << "\n";
 
     if (o.all)
         for (const auto &p : device->parameters)
@@ -287,7 +325,7 @@ try
     else
     {
         wanted = *loaded;
-        std::cout << "Sending: " << wanted.name() << "\n";
+        std::cout << "Sending: " << printable(wanted.name()) << "\n";
         for (auto &m : driver.encodeEditBuffer(wanted))
             sender.enqueue(std::move(m));
     }

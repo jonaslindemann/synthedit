@@ -1,4 +1,4 @@
-// yamaha4op_driver.hpp - TX81Z edit-buffer protocol (VCED + ACED).
+// yamaha4op_driver.hpp - TX81Z protocol: edit buffer (VCED + ACED) and banks (VMEM).
 #pragma once
 
 #include <algorithm>
@@ -49,6 +49,19 @@ public:
     std::unique_ptr<DumpReceiver> makeReceiver() const override
     {
         return std::make_unique<Receiver>(device_, channel_);
+    }
+
+    // Only the internal bank can be requested.
+    std::vector<Bytes> requestBank(std::size_t bank) const override
+    {
+        if (bank != 0)
+            return {};
+        return {{0xF0, 0x43, sub(0x20), 0x04, 0xF7}};
+    }
+
+    std::unique_ptr<DumpReceiver> makeBankReceiver() const override
+    {
+        return std::make_unique<BankReceiver>(device_, channel_);
     }
 
     std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, std::size_t bank, int number) const override
@@ -144,6 +157,82 @@ private:
         Patch patch_;
         std::uint8_t channel_;
         bool haveVced_ = false, haveAced_ = false;
+    };
+
+    // 32 voices in one message, each packed into 128 bytes. Banks from a DX21, DX27
+    // or DX100 are the same but have zeros where the TX81Z keeps its ACED part.
+    class BankReceiver final : public DumpReceiver {
+    public:
+        BankReceiver(std::shared_ptr<const DeviceDescription> d, std::uint8_t ch) : device_(std::move(d)), channel_(ch)
+        {}
+
+        Result feed(std::span<const std::uint8_t> m) override
+        {
+            Result r;
+            if (m.size() < 8 || m.front() != 0xF0 || m.back() != 0xF7 || m[1] != 0x43 || m[2] != channel_ ||
+                m[3] != 0x04)
+                return r;
+            r.consumed = true;
+            // Goes by the real length: the manual misprints the byte count in the header.
+            if (m.size() != kVoices * kPacked + 8)
+            {
+                r.error = "truncated dump";
+                return r;
+            }
+            const auto data = m.subspan(6, kVoices * kPacked);
+            if (checksum(data) != m[m.size() - 2])
+            {
+                r.error = "checksum error";
+                return r;
+            }
+            for (std::size_t i = 0; i < kVoices; ++i)
+                r.bank.push_back(unpack(data.subspan(i * kPacked, kPacked)));
+            return r;
+        }
+
+    private:
+        static constexpr std::size_t kVoices = 32, kPacked = 128;
+
+        struct Field {
+            std::uint8_t from, shift, mask, to;
+        };
+        // One operator: 10 packed bytes to 13 of VCED, and 2 to 5 of ACED.
+        static constexpr Field kOperator[] = {
+            {0, 0, 31, 0}, {1, 0, 31, 1}, {2, 0, 31, 2}, {3, 0, 15, 3},   {4, 0, 15, 4},  {5, 0, 127, 5}, {9, 3, 3, 6},
+            {6, 3, 7, 7},  {6, 6, 1, 8},  {6, 0, 7, 9},  {7, 0, 127, 10}, {8, 0, 63, 11}, {9, 0, 7, 12}};
+        static constexpr Field kOperatorAced[] = {
+            {73, 3, 1, 0}, {73, 0, 7, 1}, {74, 0, 15, 2}, {74, 4, 7, 3}, {73, 4, 3, 4}};
+        static constexpr Field kCommon[] = {{40, 0, 7, 52},   {40, 3, 7, 53},   {41, 0, 127, 54}, {42, 0, 127, 55},
+                                            {43, 0, 127, 56}, {44, 0, 127, 57}, {40, 6, 1, 58},   {45, 0, 3, 59},
+                                            {45, 4, 7, 60},   {45, 2, 3, 61},   {46, 0, 63, 62},  {48, 3, 1, 63},
+                                            {47, 0, 15, 64},  {48, 0, 1, 65},   {49, 0, 127, 66}, {50, 0, 127, 67},
+                                            {48, 2, 1, 68},   {48, 1, 1, 69},   {48, 4, 1, 70}};
+        static constexpr Field kCommonAced[] = {{81, 0, 7, 20}, {82, 0, 127, 21}, {83, 0, 127, 22}};
+
+        std::shared_ptr<const DeviceDescription> device_;
+        std::uint8_t channel_;
+
+        Patch unpack(std::span<const std::uint8_t> packed) const
+        {
+            Bytes vced(93), aced(23);
+            const auto copy = [&](std::span<const Field> fields, std::size_t from, Bytes &out, std::size_t to) {
+                for (const auto &f : fields)
+                    out[to + f.to] = static_cast<std::uint8_t>((packed[from + f.from] >> f.shift) & f.mask);
+            };
+            for (std::size_t op = 0; op < 4; ++op) // in the same order as in VCED
+            {
+                copy(kOperator, 10 * op, vced, 13 * op);
+                copy(kOperatorAced, 2 * op, aced, 5 * op);
+            }
+            copy(kCommon, 0, vced, 0);
+            copy(kCommonAced, 0, aced, 0);
+            // Wheel, breath, name and pitch EG are not packed.
+            std::copy_n(packed.begin() + 51, 22, vced.begin() + 71);
+            Patch p(device_);
+            p.setBlock("vced", vced);
+            p.setBlock("aced", aced);
+            return p;
+        }
     };
 
     // A program change selects a voice only if the synth's "P. Change" setting is

@@ -3,8 +3,10 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDockWidget>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMainWindow>
 #include <QPushButton>
 #include <QSettings>
@@ -27,8 +29,10 @@ public:
     void saveSettings(QSettings &settings) const;
 
     // Return false if the file cannot be read or written; the reason is shown.
+    // A file with several voices opens in the bank panel.
     bool openFile(const QString &path);
     bool saveFile(const QString &path);
+    bool saveBankFile(const QString &path);
 
     enum class Answer {
         Save,
@@ -55,6 +59,13 @@ private:
     QWidget *selectBar_;
     QComboBox *bank_;
     QSpinBox *number_;
+    QPushButton *readBank_;
+    QDockWidget *bankPanel_;
+    QListWidget *bankList_;
+    std::vector<synth::Patch> bankVoices_; // same order as the list
+    QByteArray bankDump_;                  // the whole bank as SysEx
+    QString bankName_;
+    bool bankFromSynth_ = false;
     QAction *open_, *save_, *saveAs_;
     QString file_;      // empty: the voice has no file yet
     QString directory_; // where file dialogs start
@@ -69,6 +80,7 @@ private:
 
     QWidget *buildConnectionBar();
     QWidget *buildSelectBar();
+    void buildBankPanel();
     QWidget *buildPages();
     QWidget *buildKeyboard();
     Connection connection() const;
@@ -78,6 +90,10 @@ private:
     void readVoice();
     void sendVoice();
     void selectVoice();
+    void readBank();
+    void showBank(std::vector<synth::Patch> voices, const QByteArray &dump, const QString &name, const QString &prefix);
+    void loadBankVoice(int row);
+    void saveBankAs();
     void showVoice(const synth::Patch &patch, const QString &message);
     void onVoiceRead(const synth::Patch &patch);
     void showFailure(const QString &message);
