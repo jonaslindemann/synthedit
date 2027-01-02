@@ -282,10 +282,31 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
   message (parameter 138) was not needed; do not send it.
 - User presets are in flash memory, which wears out (E): never use one as scratch space.
 
-## Unverified, check the MIDI implementation charts first
+## JV-1080/2080 protocol, nothing tried on a synth yet
 
-- JV-1080/2080: address-mapped Roland SysEx (RQ1/DT1), about 40 ms between
-  packets. Needs block addresses added to the description format.
+From two open-source projects that cite the owner's manuals: hauti123/go-jv-1080 (a transcription
+of the JV-1080's MIDI chapter, `doc/jv-1080-midi.md`) and tgoelles/jv2080-max-for-live (tested on a
+JV-2080; non-commercial licence, do not copy from it). Compare with the manuals themselves: Roland's
+site has both, but only after accepting its licence, which the user has to do.
+
+- `F0 41 dev 6A cmd aa aa aa aa ... sum F7`, dev = unit number - 1 (17: 10 hex). cmd 11 asks for a
+  size (RQ1, 4 bytes), cmd 12 is data (DT1), from and to the synth. Address, data and sum add up to
+  0 modulo 128. Addresses have 7 bits per byte. Both models have the model ID 6A.
+- At least 20 ms between messages when sending much (manual); the Max device sends one every 10 ms.
+- The JV-1080 does not answer an identity request (KnobKraft). Ask for system common instead
+  (address 0, size 28 hex). Byte 0 there is the mode: 0 performance, 1 patch, 2 GM.
+- The patch being played is at 03 00 00 00 in patch mode. In performance mode each part has its own,
+  complete, at 02 pp 00 00 (pp = part - 1; 02 09 is the rhythm set of part 10). Stored user patches
+  are at 11 nn 00 00. The layout is the same everywhere, so the driver takes the base address.
+- A patch is the common block at 00 00 and tones 1-4 at 10 00, 12 00, 14 00 and 16 00 of 129 bytes.
+  Values marked # in the map are two bytes of 4 bits, high first (`Encoding::Nibbles`).
+- Tones are the same in both models, except tone delay mode (0-6, JV-2080: 0-7). The common block
+  has 72 bytes; the JV-2080 appends clock source and category (74). Its size tells the models apart.
+- Performance: 01 00 00 00 (user: 10 nn), common (64 bytes, JV-2080: 68) and parts 1-16 at 10 00 to
+  1F 00 (19 bytes, JV-2080: 26): receive switch, channel, patch group, id and number, level, pan,
+  tuning, output, sends, receive switches, key range. Again the JV-2080 only appends.
+- Patches are selected by bank select (80 user, 81 presets, 84 expansions) and program change. The
+  JV-1080 has 4 expansion slots, the JV-2080 has 8 and preset bank E.
 
 ## Prior art
 
@@ -298,6 +319,19 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
 Possible for the controller: MIDI learn, the buttons on the side, and for the Proteus the upper
 buttons 5-8.
 
-Not decided: TX81Z performances or the JV-1080/2080 driver. The TX81Z is connected through the
-WIDI Uhost. `.syx` files are ignored by git; the factory banks are in `assets/banks/`
-on the developer's computer only.
+Decided by the user (2027-01-02), in this order:
+1. JV-1080 and JV-2080: one driver, a description for each. First a command-line tool that only
+   reads (system common, current patch), then description, driver and editor page.
+2. The multitimbral setups of all four synths (TX81Z performance, Proteus 2000 setup, JV
+   performance), as a second kind of data beside the voice, with a description of its own.
+3. A mixer per synth from one reusable part strip (sound, channel, volume, pan, on/off; it hides
+   what a synth does not have), where a part opens its sound in the editor.
+4. A window for playing live, with strips of any of the synths, and scenes saved on the computer
+   that recall all synths without writing to their memories. This needs several connections at
+   once; the window assumes one synth and one voice now. Whether the WIDI Uhost can serve all
+   synths at the same time has to be tested.
+
+LFO rates of the Proteus stay raw numbers: the user does not want them in Hz.
+
+The synths are connected through the WIDI Uhost. `.syx` files are ignored by git; the factory banks
+are in `assets/banks/` on the developer's computer only, the manuals in `../synthedit-manuals`.
