@@ -18,8 +18,9 @@ int runWindows(const std::vector<SynthChoice> &synths, const synth::MidiBackend 
             chosen = synths.begin();
         MainWindow window(chosen->device, chosen->makeDriver, backend);
         window.offerSynths(devices);
-        window.openPresetNames(
-            QFileInfo(libraryPath).dir().filePath(QString::fromStdString(chosen->device->id) + ".presets.json"));
+        const auto names = QFileInfo(libraryPath).dir().filePath(QString::fromStdString(chosen->device->id));
+        window.openPresetNames(names + ".presets.json");
+        window.openInstrumentNames(names + ".instruments.json");
         window.loadSettings(settings);
         window.openLibrary(libraryPath);
         if (created)

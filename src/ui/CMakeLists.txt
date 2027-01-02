@@ -11,6 +11,7 @@ add_library(synthedit_ui STATIC
   layer_page.cpp layer_page.hpp
   main_window.cpp main_window.hpp
   midi_worker.cpp midi_worker.hpp
+  name_picker.cpp name_picker.hpp
   note_keyboard.cpp note_keyboard.hpp
   parameter_widget.cpp parameter_widget.hpp
   patch_editor.cpp patch_editor.hpp

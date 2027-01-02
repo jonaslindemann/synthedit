@@ -128,14 +128,16 @@ void testDriver(const Device &device)
         return ask(std::move(request), parse, sender, inbox, Millis(300));
     };
     const auto banks = get(driver.requestBanks(), [&](auto m) { return driver.parseBanks(m); });
-    CHECK(banks && banks->size() == 12 && (*banks)[3].name == "User 3" && (*banks)[4].name == "Composer 0");
+    CHECK(banks && banks->size() == 13 && (*banks)[3].name == "User 3" && (*banks)[4].name == "Composer 0");
     CHECK((*banks)[11].rom == FakeProteus2000::kRom && (*banks)[11].first == 896 && (*banks)[11].size == 128);
-    CHECK(Proteus2000Driver::banksOf({512, {{2, 1000, 1174}}}).back().size == 104);
+    CHECK(Proteus2000Driver::banksOf({512, {{2, 1000, 1174}}})[11].size == 104);
+    CHECK((*banks)[12].instruments && (*banks)[12].size == 1174 && !(*banks)[12].complete());
     const auto name = [&](std::size_t bank, int number) {
         const auto &b = banks->at(bank);
         return get(driver.requestVoiceName(b, number), [&](auto m) { return driver.parseVoiceName(m, b, number); });
     };
     CHECK(name(1, 72) == "usr:200" && name(11, 127) == "rom:1023" && name(1, 73) == "");
+    CHECK(name(12, 0) == "None" && name(12, 1173) == "ins:1173");
     CHECK((presetSelection(18, 2, 4, 700) ==
            Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 1, 6, 1, 1, 2, 0, 10, 1, 4, 0, 2, 1, 60, 5, 0xF7}));
 

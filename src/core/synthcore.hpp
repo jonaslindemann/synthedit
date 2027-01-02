@@ -100,6 +100,13 @@ struct BankDef {
     int rom = 0;                     // for synths with sound ROMs: which one, 0 is user memory
     int first = 0;                   // number of the first voice within that memory
     bool fromZero = false;           // the synth shows 000-127, not 01-32
+    bool instruments = false;        // not voices, but the sounds of a ROM that voices consist of
+
+    bool complete() const // are all names known?
+    {
+        return static_cast<int>(voices.size()) >= size &&
+               std::none_of(voices.begin(), voices.end(), [](const auto &v) { return v.empty(); });
+    }
 
     static BankDef fromJson(const nlohmann::json &j)
     {
@@ -109,12 +116,13 @@ struct BankDef {
                 j.value("voices", std::vector<std::string>{}),
                 j.value("rom", 0),
                 j.value("first", 0),
-                j.value("fromZero", false)};
+                j.value("fromZero", false),
+                j.value("instruments", false)};
     }
     nlohmann::json toJson() const
     {
-        return {{"id", id},   {"name", name},   {"size", size},        {"voices", voices},
-                {"rom", rom}, {"first", first}, {"fromZero", fromZero}};
+        return {{"id", id},   {"name", name},   {"size", size},         {"voices", voices},
+                {"rom", rom}, {"first", first}, {"fromZero", fromZero}, {"instruments", instruments}};
     }
 };
 
@@ -495,7 +503,7 @@ public:
     virtual std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, const BankDef &bank, int number) const = 0;
 
     // For synths whose banks and names have to be asked for, one by one. Empty: they are in the
-    // description.
+    // description. Banks of instruments can be among them.
     virtual Bytes requestBanks() const
     {
         return {};

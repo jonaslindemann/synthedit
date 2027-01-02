@@ -17,6 +17,7 @@ struct FakeProteus2000 : MidiTransport {
     std::map<std::pair<int, int>, Patch> stored; // by ROM and number
     int presetSelect = 0, layerSelect = 0;       // where edits go; as unhelpful as possible at first
     int editsOfStoredPresets = 0;
+    int instruments = 1174;
     bool loadsLate = false; // settings of a new effect algorithm arrive after the edits with it
     bool silent = false, corrupt = false, losesPacket = false, ignoresSelection = false;
 
@@ -57,10 +58,20 @@ struct FakeProteus2000 : MidiTransport {
                 answer(p2k::message(id_, {0x01, 0x02}, {p2k::kChannelPreset, presets_[channelSelect_]}));
             break;
         case 0x0A:
-            answer(p2k::message(id_, {0x09, 0x02, 0, 4, 1, 6}, {kRom, 1024, 1174})); // 512 user presets
+            answer(p2k::message(id_, {0x09, 0x02, 0, 4, 1, 6}, {kRom, 1024, instruments})); // 512 user presets
             break;
         case 0x0C:
-            if (const auto it = stored.find({p2k::word(m, 9), p2k::word(m, 7)}); it != stored.end() && m[6] == 1)
+            if (const int n = p2k::word(m, 7); m[6] == 2 && p2k::word(m, 9) == kRom && n < instruments)
+            {
+                auto name = n ? "ins:" + std::to_string(n) : std::string("   :None");
+                name.resize(16, ' ');
+                Bytes reply{0xF0, 0x18, 0x0F, static_cast<std::uint8_t>(id_), 0x55, 0x0B};
+                reply.insert(reply.end(), m.begin() + 6, m.begin() + 11);
+                reply.insert(reply.end(), name.begin(), name.end());
+                reply.push_back(0xF7);
+                answer(reply);
+            }
+            else if (const auto it = stored.find({p2k::word(m, 9), p2k::word(m, 7)}); it != stored.end() && m[6] == 1)
             {
                 Bytes reply{0xF0, 0x18, 0x0F, static_cast<std::uint8_t>(id_), 0x55, 0x0B};
                 reply.insert(reply.end(), m.begin() + 6, m.begin() + 11);

@@ -1,5 +1,6 @@
 // Drives the real window against a simulated Proteus 2000; needs no hardware.
 #include <QAction>
+#include <QListView>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTest>
@@ -70,6 +71,7 @@ private slots:
                                SysexInbox &inbox) -> std::unique_ptr<MidiTransport> {
             auto synth = std::make_unique<FakeProteus2000>(device_, 18, 2, inbox);
             synth->loadsLate = true;
+            synth->instruments = 60;
             synth_ = synth.get();
             return synth;
         };
@@ -78,6 +80,7 @@ private slots:
 
     void init()
     {
+        window_.reset(); // first, as styling two windows takes very long in a debug build
         window_ = std::make_unique<MainWindow>(device_, makeDriver_, backend_, Millis(400));
         window_->askToSave = [] { return MainWindow::Answer::Discard; };
         window_->resize(1280, 800);
@@ -123,6 +126,8 @@ private slots:
             tabs->setCurrentIndex(0);
             if (const auto file = qEnvironmentVariable("SYNTHEDIT_PRESET"); !file.isEmpty())
                 QVERIFY(window_->openFile(file));
+            if (const auto file = qEnvironmentVariable("SYNTHEDIT_INSTRUMENTS"); !file.isEmpty())
+                window_->openInstrumentNames(file);
             QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 20000);
             for (int i = 0; i < 3; ++i)
             {
@@ -329,6 +334,89 @@ private slots:
         find<QAction>("readNamesAgain")->trigger();
         QTRY_VERIFY_WITH_TIMEOUT(message().contains("device ID is 5"), 5000);
         QVERIFY(find<QPushButton>("readNames")->isVisible());
+    }
+
+    void namesInstruments()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("instruments.json");
+        window_->openInstrumentNames(path);
+        click("read");
+        control<QSpinBox>("layer1.instrument")->setValue(42);
+        auto *card = find<LayerCard>("layerCard1");
+        auto *picker = find<NamePicker>("layer1.instrumentName");
+        QCOMPARE(picker->accessibleDescription(), "Read instrument names");
+        QVERIFY(card->accessibleDescription().startsWith("No. 42"));
+        picker->click();
+        QVERIFY(!picker->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(message().contains(": 25 of 60"), 10000);
+        // Presets come first, then the rest of the instruments.
+        find<QPushButton>("readNames")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(message().startsWith("Read the preset names."), 20000);
+        QVERIFY(!picker->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(message().startsWith("Read the instrument names."), 20000);
+        QCOMPARE(picker->accessibleDescription(), "ins:42");
+        QVERIFY(card->accessibleDescription().startsWith("ins:42,"));
+        QCOMPARE(find<QComboBox>("presetBank")->count(), 12);
+
+        // Searching, and choosing with Enter or the mouse.
+        picker->click();
+        auto *edit = find<QLineEdit>("nameSearch");
+        QCOMPARE(QApplication::focusWidget(), edit); // so its keys play no notes
+        auto *list = find<QListView>("nameList");
+        QCOMPARE(list->currentIndex().data().toString(), "0042  ins:42");
+        QTest::keyClicks(edit, "INS:5");
+        QCOMPARE(list->model()->rowCount(), 11); // 5, 50-59
+        QTest::keyClick(edit, Qt::Key_Down);
+        if (const auto file = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !file.isEmpty())
+            QVERIFY(edit->window()->grab().save(file + "pick.png") && window_->grab().save(file + "named.png"));
+        QTest::keyClick(edit, Qt::Key_Return);
+        QCOMPARE(shown("layer1.instrument"), 50);
+        QCOMPARE(picker->accessibleDescription(), "ins:50");
+        QTRY_VERIFY(!window_->findChild<QWidget *>("namePopup"));
+        QVERIFY(!qobject_cast<QLineEdit *>(QApplication::focusWidget()));
+        QVERIFY(agrees());
+        picker->click();
+        list = find<QListView>("nameList");
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualRect(list->model()->index(49, 0)).center());
+        QCOMPARE(shown("layer1.instrument"), 49);
+        find<QAction>("undo")->trigger();
+        QCOMPARE(picker->accessibleDescription(), "ins:50");
+        control<QSpinBox>("layer1.instrumentRom")->setValue(7);
+        QCOMPARE(picker->accessibleDescription(), "ROM 7 is not in the synth");
+        QVERIFY(!picker->isEnabled());
+    }
+
+    void keepsInstrumentNames()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("instruments.json");
+        window_->openInstrumentNames(path);
+        find<QAction>("readInstruments")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(message().startsWith("Read the instrument names."), 20000);
+        init();
+        window_->openInstrumentNames(path);
+        click("read");
+        control<QSpinBox>("layer1.instrument")->setValue(5);
+        QCOMPARE(find<NamePicker>("layer1.instrumentName")->accessibleDescription(), "ins:5");
+
+        // Closed while reading: the rest can be read later.
+        const auto other = dir.filePath("other.json");
+        init();
+        window_->openInstrumentNames(other);
+        find<QAction>("readInstruments")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(message().contains(": 25 of 60"), 10000);
+        init();
+        window_->openInstrumentNames(other);
+        click("read");
+        control<QSpinBox>("layer1.instrument")->setValue(5);
+        QCOMPARE(find<NamePicker>("layer1.instrumentName")->accessibleDescription(), "Read instrument names");
+        QVERIFY(find<LayerCard>("layerCard1")->accessibleDescription().startsWith("ins:5,"));
+        // No answer: can be tried again.
+        find<QSpinBox>("deviceId")->setValue(5);
+        find<QAction>("readInstruments")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(message().contains("device ID is 5"), 5000);
+        QVERIFY(find<QAction>("readInstruments")->isEnabled());
     }
 
     void savesFiles()

@@ -7,6 +7,7 @@
 #include <QTabBar>
 
 #include "editor_page.hpp"
+#include "name_picker.hpp"
 #include "stage_envelope_view.hpp"
 
 class QGroupBox;
@@ -38,6 +39,11 @@ class LayerPage : public EditorPage {
 public:
     explicit LayerPage(const synth::DeviceDescription &device, QWidget *parent = nullptr);
     void select(int layer); // 1-4
+    // One bank per ROM, perhaps without names so far; reading: they are on their way.
+    void showInstruments(const std::vector<synth::BankDef> &banks, bool reading);
+
+signals:
+    void instrumentNamesWanted();
 
 protected:
     void valueShown(const std::string &id) override;
@@ -51,10 +57,13 @@ private:
     QButtonGroup *cards_;
     struct Layer {
         LayerCard *card = nullptr;
+        NamePicker *instrument = nullptr;
         QTabBar *envelopeTabs = nullptr;
         std::array<StageEnvelopeView *, kEnvelopes> envelopes{};
     };
     std::array<Layer, kLayers> parts_{};
+    std::vector<synth::BankDef> instruments_;
+    bool readingInstruments_ = false;
 
     QWidget *buildSound(int layer);
     QGroupBox *buildEnvelopes(int layer);
@@ -65,4 +74,7 @@ private:
     StageEnvelope envelope(int layer, int envelope) const;
     void updateEnvelope(int layer, int envelope);
     void updateCard(int layer);
+    const synth::BankDef *instrumentsOf(int layer) const; // in the ROM of the layer
+    QString instrumentName(int layer) const;              // empty if not known
+    void updateInstrument(int layer);
 };

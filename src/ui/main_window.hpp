@@ -21,6 +21,7 @@
 #include "controller_port.hpp"
 #include "fm_controller.hpp"
 #include "fm_page.hpp"
+#include "layer_page.hpp"
 #include "midi_worker.hpp"
 #include "note_keyboard.hpp"
 #include "parameter_widget.hpp"
@@ -61,6 +62,8 @@ public:
     void addToLibrary();
     // Keeps the names of the presets in the synth in this file, if they have to be read from there.
     void openPresetNames(const QString &path);
+    // The same for the sounds that voices consist of.
+    void openInstrumentNames(const QString &path);
 
     enum class Answer {
         Write, // to the synth; only from askToKeepBank
@@ -112,10 +115,13 @@ private:
     QComboBox *presetBank_;
     QListWidget *presetList_;
     // Only for synths that have to be asked for the names.
-    bool asksForNames_ = false, readingNames_ = false;
-    QString namesPath_;
+    bool asksForNames_ = false;
+    // Being read, or waiting for the other ones: presets come first.
+    bool presetsWanted_ = false, instrumentsWanted_ = false;
+    QString namesPath_, instrumentsPath_;
+    std::vector<synth::BankDef> instrumentBanks_;
     QPushButton *readNames_;
-    QAction *readNamesAgain_;
+    QAction *readNamesAgain_, *readInstruments_;
     bool loadingInto_ = false;  // the preset being loaded goes into the selected place in the bank
     QStackedWidget *bankPages_; // without and with a bank
     QLabel *bankTitle_;
@@ -159,6 +165,7 @@ private:
     QWidget *pages_;
     EditorPage *editorPage_ = nullptr; // made for this kind of synth, if there is one
     FmPage *fmPage_ = nullptr;         // the same; only for 4-operator synths
+    LayerPage *layerPage_ = nullptr;   // the same; only for the Proteus family
     // A Launch Control XL 3; only for these too, and if the backend can open it.
     FmController *controller_ = nullptr;
     std::unique_ptr<ControllerPort> controllerPort_; // while it is used
@@ -211,6 +218,11 @@ private:
     void readPresetNames(bool again);
     void readMissingNames();
     void savePresetNames();
+    void readInstrumentNames();
+    void readNextInstruments();
+    void saveInstrumentNames();
+    void showInstruments();
+    void saveBanks(const QString &path, const std::vector<synth::BankDef> &banks);
     void updatePresetTab();
     std::optional<std::size_t> readableBank() const;
     void showPatch(const synth::Patch &patch);

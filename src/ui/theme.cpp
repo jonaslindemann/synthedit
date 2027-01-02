@@ -70,6 +70,7 @@ QGroupBox QLabel { color: @muted; }
 QGroupBox QLabel:disabled { color: @disabled; }
 QPushButton, QToolButton { background: @button; border: 1px solid @border; border-radius: 5px; padding: 5px 12px; }
 QToolButton { padding: 3px 18px 3px 8px; }
+QPushButton[picker="true"] { text-align: left; padding: 3px 8px; }
 QPushButton:hover, QToolButton:hover { background: @hover; }
 QPushButton:pressed, QToolButton:pressed { background: @field; }
 QPushButton:focus { border-color: @accent; }

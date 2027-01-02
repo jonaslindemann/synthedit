@@ -47,6 +47,9 @@ All are connected through WIDI Bluetooth MIDI adapters.
   the synth and reads their names.
 - Layers page for the Proteus 2000 (drawn envelopes, filter, LFOs, patchcords): works with the
   real one.
+- Instrument names in the layers (Synth menu, or the button in the Instrument box): all 1174 were
+  read from the real synth with `p2k_cli names`, and choosing from the list works there. Reading
+  them in the window is tested only against the simulated synth.
 - Missing: TX81Z performances (PCED/PMEM), JV drivers.
 
 ## Build and test
@@ -247,6 +250,9 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
 - The device id (0-126) is not the MIDI channel: a connection needs both. Banks depend on the
   installed ROMs, so the window asks for them (`requestBanks`) and for the names, one bank when it
   is chosen (about 11 s). It keeps them in `emu.proteus2000.presets.json` beside the library.
+- Instruments are numbered from 0 ("None") within their ROM; 1174 names take 100 s. They are a
+  bank with `instruments` set, kept in `emu.proteus2000.instruments.json`. Names of presets are
+  read first when both are wanted.
 - Select a stored preset with one message that sets 129 (channel), 138 (ROM) and 130 (number), in
   this order; it takes effect at once. In separate messages the ROM is forgotten, and 138 always
   reads as 0. Bank select and program change, Edisyn's way, were ignored by the real synth although

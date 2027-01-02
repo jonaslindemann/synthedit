@@ -164,14 +164,14 @@ public:
     }
     Bytes requestVoiceName(const BankDef &bank, int number) const override
     {
-        return p2k::nameRequest(deviceId_, p2k::ObjectType::Preset, bank.first + number, bank.rom);
+        return p2k::nameRequest(deviceId_, typeOf(bank), bank.first + number, bank.rom);
     }
     std::optional<std::string> parseVoiceName(std::span<const std::uint8_t> m, const BankDef &bank,
                                               int number) const override
     {
         if (noSuchName(m))
             return "";
-        return presetName(m, bank.rom, bank.first + number);
+        return objectName(m, typeOf(bank), bank.rom, bank.first + number);
     }
 
     static std::vector<BankDef> banksOf(const p2k::Configuration &c)
@@ -187,6 +187,15 @@ public:
         add("U", "User", p2k::kUserRom, c.userPresets);
         for (const auto &rom : c.roms)
             add("ROM" + std::to_string(rom.id) + "-", romName(rom.id), rom.id, rom.presets);
+        for (const auto &rom : c.roms)
+            banks.push_back({"ROM" + std::to_string(rom.id) + "-instruments",
+                             romName(rom.id),
+                             rom.instruments,
+                             {},
+                             rom.id,
+                             0,
+                             true,
+                             true});
         return banks;
     }
 
@@ -289,14 +298,21 @@ private:
         return p2k::isCommand(m, 0x70, 11) && p2k::word(m, 6) == 0x0C;
     }
 
-    static std::optional<std::string> presetName(std::span<const std::uint8_t> m, int rom, int number)
+    static p2k::ObjectType typeOf(const BankDef &bank)
+    {
+        return bank.instruments ? p2k::ObjectType::Instrument : p2k::ObjectType::Preset;
+    }
+
+    static std::optional<std::string> objectName(std::span<const std::uint8_t> m, p2k::ObjectType type, int rom,
+                                                 int number)
     {
         const auto name = p2k::parseName(m);
-        if (!name || name->type != static_cast<int>(p2k::ObjectType::Preset) || name->number != number ||
-            name->romId != rom)
+        if (!name || name->type != static_cast<int>(type) || name->number != number || name->romId != rom)
             return std::nullopt;
         auto s = name->name;
         s.erase(s.find_last_not_of(std::string(" \0", 2)) + 1);
+        if (s.starts_with("   :")) // no category: instrument 0, "None"
+            s.erase(0, 4);
         return s;
     }
 
@@ -330,7 +346,7 @@ private:
                 s.error = "the synth has no such preset";
                 return s;
             }
-            if (const auto name = presetName(m, rom_, number_); name && !name_)
+            if (const auto name = objectName(m, p2k::ObjectType::Preset, rom_, number_); name && !name_)
             {
                 name_ = name;
                 s.consumed = true;

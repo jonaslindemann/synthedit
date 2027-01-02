@@ -169,6 +169,7 @@ LayerPage::LayerPage(const DeviceDescription &device, QWidget *parent) : EditorP
     for (int layer = 1; layer <= kLayers; ++layer)
         for (int e = 0; e < kEnvelopes; ++e)
             updateEnvelope(layer, e);
+    showInstruments({}, false);
     select(1);
 }
 
@@ -203,17 +204,24 @@ QWidget *LayerPage::buildSound(int layer)
     left->setSpacing(kGap);
     auto *sound = new QGroupBox(tr("Instrument"));
     auto *grid = pairs(sound);
-    place(grid, 0, 0, tr("Number"), control(id + "instrument"));
-    place(grid, 0, 1, tr("ROM"), control(id + "instrumentRom"));
-    knobs(grid, 1,
+    auto *picker = parts_[static_cast<std::size_t>(layer - 1)].instrument = new NamePicker;
+    picker->setObjectName(QString::fromStdString(id + "instrumentName"));
+    picker->setAccessibleName(tr("Instrument"));
+    connect(picker, &NamePicker::picked, this,
+            [this, i = index(id + "instrument")](int number) { emit edited(i, number, 0); });
+    connect(picker, &NamePicker::emptyClicked, this, &LayerPage::instrumentNamesWanted);
+    grid->addWidget(picker, 0, 0, 1, 4);
+    place(grid, 1, 0, tr("Number"), control(id + "instrument"));
+    place(grid, 1, 1, tr("ROM"), control(id + "instrumentRom"));
+    knobs(grid, 2,
           {{id + "volume", tr("Volume")},
            {id + "pan", tr("Pan")},
            {id + "coarse", tr("Coarse")},
            {id + "fine", tr("Fine")}});
-    place(grid, 2, 0, tr("Transpose"), control(id + "transpose"));
-    place(grid, 2, 1, tr("Output"), control(id + "output"));
-    place(grid, 3, 0, tr("Chorus"), control(id + "chorus"));
-    place(grid, 3, 1, tr("Width"), control(id + "chorusWidth"));
+    place(grid, 3, 0, tr("Transpose"), control(id + "transpose"));
+    place(grid, 3, 1, tr("Output"), control(id + "output"));
+    place(grid, 4, 0, tr("Chorus"), control(id + "chorus"));
+    place(grid, 4, 1, tr("Width"), control(id + "chorusWidth"));
     left->addWidget(sound);
     auto *filter = new QGroupBox(tr("Filter"));
     grid = pairs(filter);
@@ -423,12 +431,66 @@ void LayerPage::updateEnvelope(int layer, int which)
         updateCard(layer);
 }
 
+void LayerPage::showInstruments(const std::vector<BankDef> &banks, bool reading)
+{
+    instruments_ = banks;
+    readingInstruments_ = reading;
+    for (int layer = 1; layer <= kLayers; ++layer)
+    {
+        updateInstrument(layer);
+        updateCard(layer);
+    }
+}
+
+const BankDef *LayerPage::instrumentsOf(int layer) const
+{
+    const int rom = value(layerId(layer) + "instrumentRom");
+    const auto it = std::find_if(instruments_.begin(), instruments_.end(), [&](const auto &b) { return b.rom == rom; });
+    return it == instruments_.end() ? nullptr : &*it;
+}
+
+QString LayerPage::instrumentName(int layer) const
+{
+    const auto number = static_cast<std::size_t>(value(layerId(layer) + "instrument"));
+    if (number == 0)
+        return tr("None");
+    const auto *bank = instrumentsOf(layer);
+    return bank && number < bank->voices.size() ? QString::fromStdString(bank->voices[number]) : QString();
+}
+
+void LayerPage::updateInstrument(int layer)
+{
+    auto *picker = parts_[static_cast<std::size_t>(layer - 1)].instrument;
+    const auto id = layerId(layer);
+    const int number = value(id + "instrument");
+    const auto *bank = instrumentsOf(layer);
+    const bool elsewhere = !bank && !instruments_.empty(); // in a ROM that the synth does not have
+    QStringList names;
+    if (bank && bank->complete())
+        for (std::size_t i = 0; i < bank->voices.size(); ++i)
+            names << QString("%1  %2").arg(i, 4, 10, QChar('0')).arg(QString::fromStdString(bank->voices[i]));
+    picker->setNames(names);
+    picker->setCurrent(number);
+    picker->setEnabled(!elsewhere && (!names.isEmpty() || !readingInstruments_));
+    const auto name = instrumentName(layer);
+    if (!name.isEmpty() && (elsewhere || readingInstruments_ || !names.isEmpty()))
+        picker->setFullText(name);
+    else if (elsewhere)
+        picker->setFullText(tr("ROM %1 is not in the synth").arg(value(id + "instrumentRom")));
+    else if (!names.isEmpty())
+        picker->setFullText(tr("Unknown"));
+    else
+        picker->setFullText(readingInstruments_ ? tr("Reading the names...") : tr("Read instrument names"));
+}
+
 void LayerPage::updateCard(int layer)
 {
     const auto id = layerId(layer);
     LayerCard::Content c;
     c.used = value(id + "instrument") > 0;
-    c.instrument = tr("No. %1").arg(value(id + "instrument"));
+    c.instrument = instrumentName(layer);
+    if (c.instrument.isEmpty())
+        c.instrument = tr("No. %1").arg(value(id + "instrument"));
     c.volume = tr("%1 dB").arg(value(id + "volume"));
     c.filter = QString::fromStdString(parameter(id + "filter.type").display(value(id + "filter.type")));
     c.envelope = envelope(layer, 0);
@@ -444,6 +506,8 @@ void LayerPage::valueShown(const std::string &id)
     for (int e = 0; e < kEnvelopes; ++e)
         if (name.starts_with(kEnvelopeIds[static_cast<std::size_t>(e)]))
             return updateEnvelope(layer, e);
-    if (name == "instrument" || name == "volume" || name == "filter.type")
+    if (name == "instrument" || name == "instrumentRom")
+        updateInstrument(layer);
+    if (name == "instrument" || name == "instrumentRom" || name == "volume" || name == "filter.type")
         updateCard(layer);
 }
