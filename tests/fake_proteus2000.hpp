@@ -18,7 +18,8 @@ struct FakeProteus2000 : MidiTransport {
     int presetSelect = 0, layerSelect = 0;       // where edits go; as unhelpful as possible at first
     int editsOfStoredPresets = 0;
     int instruments = 1174;
-    bool loadsLate = false; // settings of a new effect algorithm arrive after the edits with it
+    std::map<int, int> turned; // control changes
+    bool loadsLate = false;    // settings of a new effect algorithm arrive after the edits with it
     bool silent = false, corrupt = false, losesPacket = false, ignoresSelection = false;
 
     FakeProteus2000(std::shared_ptr<const DeviceDescription> d, int deviceId, int channel, SysexInbox &i)
@@ -43,6 +44,8 @@ struct FakeProteus2000 : MidiTransport {
             return;
         if (late_ && Clock::now() >= lateAt_)
             loadSettings(std::exchange(late_, 0));
+        if (m.size() == 3 && m[0] == (0xB0 | channel_))
+            turned[m[1]] = m[2];
         if (m[0] != 0xF0 || m[1] != 0x18 || m[3] != id_)
             return;
         switch (m[5])
@@ -56,6 +59,10 @@ struct FakeProteus2000 : MidiTransport {
         case 0x02:
             if (p2k::word(m, 7) == p2k::kChannelPreset)
                 answer(p2k::message(id_, {0x01, 0x02}, {p2k::kChannelPreset, presets_[channelSelect_]}));
+            // The real one has 21-28, 78, 79, 91 and 93 here.
+            for (int i = 0; i < m[6]; ++i)
+                if (const int id = p2k::word(m, 7 + 2 * static_cast<std::size_t>(i)); id >= 391 && id <= 409)
+                    answer(p2k::message(id_, {0x01, 0x02}, {id, id - 360}));
             break;
         case 0x0A:
             answer(p2k::message(id_, {0x09, 0x02, 0, 4, 1, 6}, {kRom, 1024, instruments})); // 512 user presets

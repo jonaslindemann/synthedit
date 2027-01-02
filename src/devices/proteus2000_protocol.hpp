@@ -77,6 +77,9 @@ constexpr int kChannelSelect = 129; // 0-15, for the next two
 constexpr int kChannelPreset = 130;
 constexpr int kChannelRom = 138; // always read as 0
 
+// The MIDI control changes that the realtime controllers A-L listen to.
+constexpr std::array kControllerNumbers{391, 392, 393, 394, 395, 396, 397, 398, 406, 407, 408, 409};
+
 inline Bytes parameterEdit(int deviceId, int id, int value)
 {
     return message(deviceId, {0x01, 0x02}, {id, value});
@@ -119,6 +122,20 @@ inline Bytes editBufferEdit(int deviceId, int layer, const std::vector<int> &edi
 inline Bytes parameterRequest(int deviceId, int id)
 {
     return message(deviceId, {0x02, 0x01}, {id});
+}
+
+// The synth answers with one message for each.
+inline Bytes parameterRequests(int deviceId, std::span<const int> ids)
+{
+    auto m = message(deviceId, {0x02, static_cast<int>(ids.size())});
+    m.pop_back();
+    for (const int id : ids)
+    {
+        m.push_back(id & 0x7F);
+        m.push_back(id >> 7 & 0x7F);
+    }
+    m.push_back(0xF7);
+    return m;
 }
 
 inline Bytes rangeRequest(int deviceId, int id)

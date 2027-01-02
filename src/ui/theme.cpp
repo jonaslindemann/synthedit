@@ -67,7 +67,8 @@ QGroupBox { background: @panel; border: 1px solid @border; border-radius: 6px; m
 QGroupBox::title { subcontrol-origin: border; subcontrol-position: top left; left: 10px; top: 6px;
     color: @text; font-weight: 600; }
 QGroupBox QLabel { color: @muted; }
-QGroupBox QLabel:disabled { color: @disabled; }
+QGroupBox QLabel[headline="true"] { color: @text; }
+QGroupBox QLabel:disabled, QGroupBox QLabel[headline="true"]:disabled { color: @disabled; }
 QPushButton, QToolButton { background: @button; border: 1px solid @border; border-radius: 5px; padding: 5px 12px; }
 QToolButton { padding: 3px 18px 3px 8px; }
 QPushButton[picker="true"] { text-align: left; padding: 3px 8px; }

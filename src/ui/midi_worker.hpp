@@ -41,6 +41,8 @@ public:
     void sendParameter(const synth::Patch &patch, int index);
     // Plays at once, ahead of queued edits. Ignored when not connected.
     void sendNote(int note, bool on);
+    // Turns one of the synth's realtime controllers, likewise at once.
+    void sendController(int controller, int count, int value);
     // Sends what is still queued.
     void flush();
 
@@ -72,6 +74,7 @@ private:
     std::unique_ptr<synth::SynthDriver> driver_;
     std::unique_ptr<synth::MidiTransport> transport_;
     std::unique_ptr<synth::PacedSender> sender_;
+    std::vector<int> controllers_; // their control changes, once asked for
 
     int namesJob_ = 0;
 

@@ -152,6 +152,20 @@ public:
         return std::make_unique<Selector>(deviceId_, channel_, bank.rom, bank.first + number);
     }
 
+    Bytes requestControllers() const override
+    {
+        return p2k::parameterRequests(deviceId_, p2k::kControllerNumbers);
+    }
+    std::optional<ControllerNumber> parseController(std::span<const std::uint8_t> m) const override
+    {
+        const auto p = p2k::parseParameter(m);
+        const auto &all = p2k::kControllerNumbers;
+        const auto it = p ? std::find(all.begin(), all.end(), p->id) : all.end();
+        if (it == all.end())
+            return std::nullopt;
+        return ControllerNumber{static_cast<std::size_t>(it - all.begin()), p->value};
+    }
+
     // The banks depend on the sound ROMs in the synth.
     Bytes requestBanks() const override
     {

@@ -193,6 +193,26 @@ inline FetchResult fetchEditBuffer(const SynthDriver &driver, PacedSender &sende
     return fetchDump(driver.requestEditBuffer(), *driver.makeReceiver(), sender, inbox, timeout);
 }
 
+// The control changes of the synth's realtime controllers, in their order; empty without an answer.
+inline std::vector<int> fetchControllers(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox,
+                                         std::size_t count, Millis timeout)
+{
+    std::vector<int> numbers(count, -1);
+    std::size_t known = 0;
+    const auto all = ask(
+        driver.requestControllers(),
+        [&](auto m) -> std::optional<bool> {
+            if (const auto c = driver.parseController(m); c && c->index < count && numbers[c->index] < 0)
+            {
+                numbers[c->index] = c->number;
+                ++known;
+            }
+            return known == count ? std::optional(true) : std::nullopt;
+        },
+        sender, inbox, timeout);
+    return all ? numbers : std::vector<int>{};
+}
+
 // Sends the value that a parameter has in the patch.
 inline void enqueueEdit(const SynthDriver &driver, PacedSender &sender, const Patch &patch, const ParameterDef &p)
 {

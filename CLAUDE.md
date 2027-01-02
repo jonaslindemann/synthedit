@@ -50,6 +50,8 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Instrument names in the layers (Synth menu, or the button in the Instrument box): all 1174 were
   read from the real synth with `p2k_cli names`, and choosing from the list works there. Reading
   them in the window is tested only against the simulated synth.
+- Controllers page for the Proteus 2000 (knobs for the realtime controllers A-L): works with the
+  real one.
 - Missing: TX81Z performances (PCED/PMEM), JV drivers.
 
 ## Build and test
@@ -96,7 +98,7 @@ depend only on `core`.
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
   (input) and WinMM directly (output)
 - `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, write, set,
-  send) and `p2k_cli` (list, info, preset, names, value, table, set, edit,
+  send) and `p2k_cli` (list, info, preset, names, controllers, value, table, set, edit,
   editall, stream, listen, show, send; never changes stored presets);
   Windows only
 - `src/ui/`: Qt UI. MainWindow builds the controls from the description (`page` =
@@ -107,7 +109,7 @@ depend only on `core`.
   some synths are `main.cpp` (`application.cpp` shows one window per synth, one after the other)
   and the editor pages, which MainWindow chooses by driver. They derive from EditorPage: FmPage
   (with fm_views) for `yamaha4op`, one operator at a time, algorithm and envelope drawn;
-  LayerPage (with stage_envelope_view) for `proteus2000`, one layer at a time. Parameters they do
+  LayerPage (with stage_envelope_view) and ControllersPage for `proteus2000`. Parameters they do
   not show get generated pages. VoiceLibrary keeps the library in SQLite through Qt Sql
   (`library.sqlite` in the user's application data folder).
 - `tests/`: need no hardware; `fake_tx81z.hpp` and `fake_proteus2000.hpp` are simulated synths
@@ -253,6 +255,11 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
 - Instruments are numbered from 0 ("None") within their ROM; 1174 names take 100 s. They are a
   bank with `instruments` set, kept in `emu.proteus2000.instruments.json`. Names of presets are
   read first when both are wanted.
+- Realtime controllers A-L are sources of patchcords. They listen to control changes that the
+  user can assign (parameters 391-398 and 406-409; here 21-28, 78, 79, 91, 93), so the worker asks
+  before it sends the first one. Turning them is not an edit of the preset. Parameters 915-922 and
+  924-927 are where they start (-1: stay). The synth cannot be asked where they are. Whether it
+  applies the starts when a preset is sent or edited is not known: the window sends them itself.
 - Select a stored preset with one message that sets 129 (channel), 138 (ROM) and 130 (number), in
   this order; it takes effect at once. In separate messages the ROM is forgotten, and 138 always
   reads as 0. Bank select and program change, Edisyn's way, were ignored by the real synth although

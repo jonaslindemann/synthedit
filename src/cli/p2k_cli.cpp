@@ -20,6 +20,7 @@ constexpr const char *kUsage = R"(Usage:
   p2k_cli show FILE...                      print a saved preset; of several, only what is odd
   p2k_cli names TYPE ROM FIRST COUNT [options]
                                             TYPE: preset, instrument, arp, setup, demo, riff
+  p2k_cli controllers [options]             the MIDI control changes of the controllers A-L
   p2k_cli select N ROM [options]            select a stored preset on --channel, as the editor does
   p2k_cli value ID [options]                read one parameter that belongs to no layer
   p2k_cli value ID LAYER [options]          read one parameter of the current preset
@@ -299,6 +300,23 @@ int names(const Options &o)
             std::cout << n << "  " << name->name << "\n";
             return true;
         });
+    return 0;
+}
+
+int controllers(const Options &o)
+{
+    if (o.args.size() != 1)
+        throw UsageError("controllers takes no arguments");
+    const auto &ids = p2k::kControllerNumbers;
+    std::map<int, int> numbers;
+    Session s(o);
+    s.ask(p2k::parameterRequests(o.id, ids), [&](const Bytes &m) {
+        if (const auto p = p2k::parseParameter(m))
+            numbers[p->id] = p->value;
+        return numbers.size() == ids.size();
+    });
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        std::cout << static_cast<char>('A' + i) << ": CC " << numbers.at(ids[i]) << "\n";
     return 0;
 }
 
@@ -685,6 +703,8 @@ try
         return preset(o);
     if (command == "names")
         return names(o);
+    if (command == "controllers")
+        return controllers(o);
     if (command == "value" || command == "set")
         return parameter(o, command == "set");
     if (command == "listen")

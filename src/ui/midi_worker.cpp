@@ -281,6 +281,30 @@ void MidiWorker::sendNote(int note, bool on)
     }
 }
 
+// The synth is asked first which control changes it listens to.
+void MidiWorker::sendController(int controller, int count, int value)
+{
+    if (!transport_)
+        return;
+    try
+    {
+        if (controllers_.empty())
+            controllers_ = fetchControllers(*driver_, *sender_, inbox_, static_cast<std::size_t>(count), timeout_);
+        if (controllers_.empty())
+        {
+            emit failed(noAnswer());
+            return;
+        }
+        if (const int number = controllers_.at(static_cast<std::size_t>(controller)); number >= 0 && number < 120)
+            transport_->send(Bytes{static_cast<std::uint8_t>(0xB0 | connection_.channel),
+                                   static_cast<std::uint8_t>(number), static_cast<std::uint8_t>(value)});
+    } catch (const std::exception &e)
+    {
+        disconnectPorts();
+        emit failed(QString::fromStdString(e.what()));
+    }
+}
+
 void MidiWorker::pump()
 {
     try
@@ -307,6 +331,7 @@ void MidiWorker::flush()
 
 void MidiWorker::disconnectPorts()
 {
+    controllers_.clear();
     sender_.reset();
     transport_.reset();
     driver_.reset();

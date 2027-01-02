@@ -10,6 +10,7 @@
 #include "devices/yamaha4op_driver.hpp"
 #include "fake_proteus2000.hpp"
 #include "ui/application.hpp"
+#include "ui/controllers_page.hpp"
 #include "ui/layer_page.hpp"
 
 using namespace synth;
@@ -99,7 +100,7 @@ private slots:
         click("read");
         QCOMPARE(find<QLineEdit>("voiceName")->text(), "usr:0");
         auto *tabs = find<QTabWidget>("pages");
-        QCOMPARE(tabs->count(), 6);
+        QCOMPARE(tabs->count(), 7);
         QCOMPARE(tabs->tabText(0), "Layers");
         // Every parameter has its control.
         for (const auto &p : device_->parameters)
@@ -135,6 +136,10 @@ private slots:
                 QTest::qWait(50);
                 QVERIFY(window_->grab().save(path + "layers" + QString::number(i) + ".png"));
             }
+            tabs->setCurrentIndex(1);
+            QTest::qWait(50);
+            QVERIFY(window_->grab().save(path + "controllers.png"));
+            tabs->setCurrentIndex(0);
             find<QTabBar>("layerSections")->setCurrentIndex(0);
             find<QTabBar>("envelopes1")->setCurrentIndex(1);
             QTest::qWait(50);
@@ -249,6 +254,62 @@ private slots:
         find<QTabBar>("layerSections")->setCurrentIndex(2);
         QVERIFY(find<QWidget>("layer3.cord24.amount")->isVisible());
         QVERIFY(agrees());
+    }
+
+    void playsControllers()
+    {
+        auto *knob = find<Knob>("controllerKnobA");
+        auto *uses = find<QLabel>("controllerUsesA");
+        QVERIFY(!knob->isEnabled());
+        click("read");
+        QVERIFY(knob->isEnabled());
+        find<QTabWidget>("pages")->setCurrentIndex(1);
+        QTRY_COMPARE(uses->text(), "Not used");
+        const auto cord = [&](const std::string &id, const char *source, const char *destination, int amount) {
+            control<QComboBox>((id + ".source").c_str())->setCurrentText(source);
+            control<QComboBox>((id + ".destination").c_str())->setCurrentText(destination);
+            control<QSpinBox>((id + ".amount").c_str())->setValue(amount);
+        };
+        control<QSpinBox>("layer1.instrument")->setValue(1);
+        control<QSpinBox>("layer2.instrument")->setValue(2);
+        cord("layer1.cord4", "MIDI A", "Filter Frequency", 100);
+        cord("layer2.cord5", "MIDI A", "Filter Frequency", 100);
+        cord("layer1.cord6", "MIDI A", "Cord 7 Amount", -50);
+        cord("layer1.cord7", "LFO 1 +/-", "Pitch", 0);
+        cord("layer3.cord1", "MIDI A", "Volume", 100); // no instrument there
+        cord("presetCord1", "MIDI L", "Arp Rate", 20);
+        const auto expected = QString::fromUtf8("Filter Frequency +100\nLFO 1 +/- \u2192 Pitch -50 (layer 1)");
+        QTRY_COMPARE(uses->text(), expected);
+        QCOMPARE(find<QLabel>("controllerUsesL")->text(), "Arp Rate +20");
+
+        // The knob is no change of the preset.
+        const auto steps = window_->findChild<QAction *>("undo")->text();
+        knob->setValue(90);
+        QCOMPARE(find<QSpinBox>("controllerNumberA")->value(), 90);
+        QCOMPARE(window_->findChild<QAction *>("undo")->text(), steps);
+        QVERIFY(agrees());
+        QCOMPARE(synth_->turned[31], 90);
+        QCOMPARE(knob->value(), 90); // the same voice: stays
+        find<QSpinBox>("controllerNumberL")->setValue(3);
+        QVERIFY(agrees());
+        QCOMPARE(synth_->turned[49], 3);
+
+        // Starting values.
+        find<QAction>("keepPositionA")->trigger();
+        QCOMPARE(shown("controllerA"), 90);
+        control<QSpinBox>("controllerA")->setValue(40);
+        QCOMPARE(knob->value(), 40);
+        QVERIFY(agrees());
+        QCOMPARE(synth_->turned[31], 40);
+        find<QAction>("undo")->trigger();
+        QCOMPARE(knob->value(), 90);
+        QVERIFY(agrees());
+        QCOMPARE(synth_->turned[31], 90);
+        knob->setValue(5);
+        click("send"); // the synth gets the preset as it starts
+        QCOMPARE(knob->value(), 90);
+        QVERIFY(agrees());
+        QCOMPARE(synth_->turned[31], 90);
     }
 
     void followsEffects()

@@ -116,6 +116,8 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
         updateTitle();
         if (live_)
             QMetaObject::invokeMethod(worker_, [w = worker_, patch = *editor_.patch()] { w->queueVoice(patch); });
+        if (controllersPage_)
+            controllersPage_->sendStartValues();
     });
     connect(&editor_, &PatchEditor::valueChanged, this, [this](int index, int raw) {
         showValue(static_cast<std::size_t>(index), raw);
@@ -124,6 +126,8 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
         if (live_)
             QMetaObject::invokeMethod(
                 worker_, [w = worker_, patch = *editor_.patch(), index] { w->sendParameter(patch, index); });
+        if (controllersPage_)
+            controllersPage_->valueEdited(static_cast<std::size_t>(index));
     });
     editor_.edited = [driver = std::shared_ptr<SynthDriver>(makeDriver_(0, 0))](
                          const Patch &patch, const ParameterDef &p, int raw) { return driver->edited(patch, p, raw); };
@@ -222,6 +226,8 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
                            ? tr("The synth has the voice. Changes are sent to its edit buffer as you make them.")
                            : std::exchange(sentMessage_, {}));
         setState(false, true);
+        if (controllersPage_)
+            controllersPage_->sendStartValues();
         continueAfterWrite();
     });
     connect(worker_, &MidiWorker::bankRead, this,
@@ -1331,17 +1337,25 @@ QWidget *MainWindow::buildPages()
     };
     if (device_->driver == "yamaha4op")
     {
-        editorPage_ = fmPage_ = new FmPage(*device_);
+        editorPages_.push_back(fmPage_ = new FmPage(*device_));
         addTab(fmPage_, tr("Editor"));
     }
     else if (device_->driver == "proteus2000")
     {
-        editorPage_ = layerPage_ = new LayerPage(*device_);
+        editorPages_.push_back(layerPage_ = new LayerPage(*device_));
         connect(layerPage_, &LayerPage::instrumentNamesWanted, this, &MainWindow::readInstrumentNames);
-        addTab(editorPage_, tr("Layers"));
+        addTab(layerPage_, tr("Layers"));
+        editorPages_.push_back(controllersPage_ = new ControllersPage(*device_));
+        connect(controllersPage_, &ControllersPage::turned, this, [this](int controller, int value) {
+            if (live_)
+                QMetaObject::invokeMethod(worker_, [w = worker_, controller, value] {
+                    w->sendController(controller, ControllersPage::kControllers, value);
+                });
+        });
+        addTab(controllersPage_, tr("Controllers"));
     }
-    if (editorPage_)
-        connect(editorPage_, &EditorPage::edited, &editor_, &PatchEditor::setValue);
+    for (auto *page : editorPages_)
+        connect(page, &EditorPage::edited, &editor_, &PatchEditor::setValue);
     std::map<std::string, std::set<std::string>> groupsOf;
     std::map<std::string, std::size_t> rowsOf; // a box counts as two more
     for (const auto &p : device_->parameters)
@@ -1358,13 +1372,15 @@ QWidget *MainWindow::buildPages()
     {
         const auto &p = device_->parameters[i];
         const auto report = [this, i](int raw, int gesture) { editor_.setValue(static_cast<int>(i), raw, gesture); };
-        if (editorPage_)
-            if (const auto it = editorPage_->widgets().find(i); it != editorPage_->widgets().end())
-            {
-                widgets_.push_back(it->second);
-                connect(it->second, &ParameterWidget::edited, this, report);
-                continue;
-            }
+        const auto made = std::find_if(editorPages_.begin(), editorPages_.end(),
+                                       [&](const auto *page) { return page->widgets().contains(i); });
+        if (made != editorPages_.end())
+        {
+            auto *widget = (*made)->widgets().at(i);
+            widgets_.push_back(widget);
+            connect(widget, &ParameterWidget::edited, this, report);
+            continue;
+        }
         auto &page = pages[p.page];
         if (!page.layout)
         {
@@ -1776,6 +1792,8 @@ void MainWindow::setComparing(bool on)
     const auto &patch = on ? original() : *editor_.patch();
     showPatch(patch);
     QMetaObject::invokeMethod(worker_, [w = worker_, patch] { w->queueVoice(patch); });
+    if (controllersPage_)
+        controllersPage_->sendStartValues(); // of the version shown
     message_->show(
         on ? tr("This is the original, \"%1\". Click Compare again to go back to your version.").arg(displayName(patch))
            : tr("This is your version, \"%1\".").arg(displayName(patch)));
@@ -1804,8 +1822,8 @@ void MainWindow::updateCompare()
 void MainWindow::showValue(std::size_t index, int raw)
 {
     widgets_[index]->setValue(raw);
-    if (editorPage_)
-        editorPage_->showValue(index, raw);
+    for (auto *page : editorPages_)
+        page->showValue(index, raw);
     if (controller_)
         controller_->showValue(index, raw);
 }
@@ -1873,6 +1891,8 @@ void MainWindow::setState(bool busy, bool live)
     pages_->setEnabled(voice && !locked);
     name_->setEnabled(voice && !locked);
     keyboard_->setEnabled(live && !busy); // also stops held notes
+    if (controllersPage_)
+        controllersPage_->setLive(live);
     send_->setEnabled(voice && !locked);
     read_->setEnabled(!locked);
     saveButton_->setEnabled(voice && !locked);

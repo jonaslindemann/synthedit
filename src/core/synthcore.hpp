@@ -502,6 +502,21 @@ public:
     // number: from 0 within the bank.
     virtual std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, const BankDef &bank, int number) const = 0;
 
+    // For synths with realtime controllers that each voice uses in its own way: which MIDI control
+    // change belongs to them is asked for with one message, and each has its own answer.
+    virtual Bytes requestControllers() const
+    {
+        return {};
+    }
+    struct ControllerNumber {
+        std::size_t index = 0;
+        int number = -1;
+    };
+    virtual std::optional<ControllerNumber> parseController(std::span<const std::uint8_t>) const
+    {
+        return std::nullopt;
+    }
+
     // For synths whose banks and names have to be asked for, one by one. Empty: they are in the
     // description. Banks of instruments can be among them.
     virtual Bytes requestBanks() const

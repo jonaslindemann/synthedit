@@ -141,6 +141,9 @@ void testDriver(const Device &device)
     CHECK((presetSelection(18, 2, 4, 700) ==
            Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 1, 6, 1, 1, 2, 0, 10, 1, 4, 0, 2, 1, 60, 5, 0xF7}));
 
+    CHECK((fetchControllers(driver, sender, inbox, 12, Millis(300)) ==
+           std::vector<int>{31, 32, 33, 34, 35, 36, 37, 38, 46, 47, 48, 49}));
+
     const Proteus2000Driver selecting(device, 18, 2);
     const auto select = [&](std::size_t bank, int number) {
         return selectVoice(selecting, sender, inbox, banks->at(bank), number, Millis(300));

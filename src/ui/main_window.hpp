@@ -19,6 +19,7 @@
 #include <QTreeWidget>
 
 #include "controller_port.hpp"
+#include "controllers_page.hpp"
 #include "fm_controller.hpp"
 #include "fm_page.hpp"
 #include "layer_page.hpp"
@@ -163,9 +164,10 @@ private:
     bool busy_ = false; // waiting for the synth
     bool live_ = false; // the synth holds the same voice as the window
     QWidget *pages_;
-    EditorPage *editorPage_ = nullptr; // made for this kind of synth, if there is one
-    FmPage *fmPage_ = nullptr;         // the same; only for 4-operator synths
-    LayerPage *layerPage_ = nullptr;   // the same; only for the Proteus family
+    std::vector<EditorPage *> editorPages_; // made for this kind of synth, if there are any
+    FmPage *fmPage_ = nullptr;              // one of them; only for 4-operator synths
+    LayerPage *layerPage_ = nullptr;        // likewise; only for the Proteus family
+    ControllersPage *controllersPage_ = nullptr;
     // A Launch Control XL 3; only for these too, and if the backend can open it.
     FmController *controller_ = nullptr;
     std::unique_ptr<ControllerPort> controllerPort_; // while it is used
