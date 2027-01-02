@@ -22,6 +22,7 @@
 #include "controllers_page.hpp"
 #include "fm_controller.hpp"
 #include "fm_page.hpp"
+#include "layer_controller.hpp"
 #include "layer_page.hpp"
 #include "midi_worker.hpp"
 #include "note_keyboard.hpp"
@@ -169,7 +170,7 @@ private:
     LayerPage *layerPage_ = nullptr;        // likewise; only for the Proteus family
     ControllersPage *controllersPage_ = nullptr;
     // A Launch Control XL 3; only for these too, and if the backend can open it.
-    FmController *controller_ = nullptr;
+    SurfaceController *controller_ = nullptr;
     std::unique_ptr<ControllerPort> controllerPort_; // while it is used
     QCheckBox *controllerOn_ = nullptr;
     QLabel *controllerStatus_ = nullptr;

@@ -78,10 +78,7 @@ ControllersPage::ControllersPage(const DeviceDescription &device, QWidget *paren
         grid->setColumnStretch(i % kColumns, 1);
         grid->setRowStretch(i / kColumns, 1);
 
-        const auto turn = [this, i](int value) {
-            show(i, value);
-            emit turned(i, value);
-        };
+        const auto turn = [this, i](int value) { setPosition(i, value); };
         connect(c.knob, &QAbstractSlider::valueChanged, this, turn);
         connect(c.number, &QSpinBox::valueChanged, this, turn);
         auto *keep = new QAction(tr("Start at this position"), box);
@@ -110,6 +107,13 @@ void ControllersPage::show(int controller, int value)
     const QSignalBlocker knob(c.knob), number(c.number);
     c.knob->setValue(value);
     c.number->setValue(value);
+    emit positionChanged(controller, value);
+}
+
+void ControllersPage::setPosition(int controller, int value)
+{
+    show(controller, value);
+    emit turned(controller, value);
 }
 
 void ControllersPage::valueShown(const std::string &id)
@@ -232,6 +236,11 @@ void ControllersPage::updateUses()
             const auto more = lines.size() - static_cast<qsizetype>(kShown) + 1;
             lines = lines.mid(0, static_cast<qsizetype>(kShown) - 1) << tr("and %1 more").arg(more);
         }
+        // Where the first one ends, without the cords in between.
+        auto use = uses[i].empty() ? std::string() : uses[i][0].target;
+        if (const auto at = use.rfind("\u2192 "); at != std::string::npos)
+            use.erase(0, at + std::string("\u2192 ").size());
+        emit useChanged(static_cast<int>(i), use);
         all_[i].uses->setText(lines.isEmpty() ? tr("Not used") : lines.join('\n'));
         all_[i].uses->setEnabled(!lines.isEmpty());
         all_[i].uses->setToolTip(details.join('\n'));

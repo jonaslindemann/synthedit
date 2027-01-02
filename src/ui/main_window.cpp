@@ -401,7 +401,7 @@ void MainWindow::buildMidiDialog()
         deviceId_->setToolTip(tr("As set in the synth's MIDI menu. It is not the channel."));
         form->addRow(tr("&Device ID:"), deviceId_);
     }
-    if (backend_.openRaw && device_->driver == "yamaha4op")
+    if (backend_.openRaw) // all synths here have a layout for it
     {
         controllerOn_ = new QCheckBox(tr("&Use Launch Control XL 3"));
         controllerOn_->setObjectName("controllerOn");
@@ -423,36 +423,59 @@ void MainWindow::buildMidiDialog()
 
 void MainWindow::buildController()
 {
-    if (!controllerOn_ || !fmPage_)
+    if (!controllerOn_)
         return;
-    controller_ = new FmController(*device_, this);
+    LayerController *layers = nullptr;
+    if (fmPage_)
+        controller_ = new FmController(*device_, this);
+    else
+        controller_ = layers = new LayerController(*device_, this);
     connect(controllerOn_, &QCheckBox::toggled, this, &MainWindow::connectController);
-    connect(controller_, &FmController::activeChanged, this, [this](bool active) {
+    connect(controller_, &SurfaceController::activeChanged, this, [this](bool active) {
         if (controllerPort_)
             controllerStatus_->setText(active ? tr("Connected") : tr("Connected, in a custom mode"));
     });
-    connect(controller_, &FmController::send, this, [this](int key, const Bytes &message) {
+    connect(controller_, &SurfaceController::send, this, [this](int key, const Bytes &message) {
         if (controllerPort_)
             controllerPort_->send(key, message);
     });
     // Not behind a question or a file dialog.
     const auto free = [] { return !QApplication::activeModalWidget() && !QApplication::activePopupWidget(); };
-    connect(controller_, &FmController::edited, this, [this, free](int index, int raw, int gesture) {
+    connect(controller_, &SurfaceController::edited, this, [this, free](int index, int raw, int gesture) {
         if (free())
             editor_.setValue(index, raw, gesture);
     });
-    connect(controller_, &FmController::operatorSelected, fmPage_, &FmPage::select);
-    connect(fmPage_, &FmPage::selected, controller_, &FmController::setOperator);
+    if (fmPage_)
+    {
+        connect(controller_, &SurfaceController::partSelected, fmPage_, &FmPage::select);
+        connect(fmPage_, &FmPage::selected, controller_, &SurfaceController::setPart);
+    }
+    else
+    {
+        connect(controller_, &SurfaceController::partSelected, layerPage_, &LayerPage::select);
+        connect(layerPage_, &LayerPage::selected, controller_, &SurfaceController::setPart);
+        connect(controllersPage_, &ControllersPage::positionChanged, layers, &LayerController::showPosition);
+        connect(controllersPage_, &ControllersPage::useChanged, layers, &LayerController::showUse);
+        connect(layers, &LayerController::controllerTurned, this, [this, free](int controller, int value) {
+            if (free())
+                controllersPage_->setPosition(controller, value);
+        });
+        connect(layers, &LayerController::instrumentStepped, this, [this, free](int step) {
+            if (free())
+                layerPage_->stepInstrument(step);
+        });
+        layers->instrumentName = [this] { return layerPage_->instrumentText().toStdString(); };
+    }
     const auto command = [this, free](auto signal, auto slot) {
         connect(controller_, signal, this, [free, slot] {
             if (free())
                 slot();
         });
     };
-    command(&FmController::compareClicked, [this] { setComparing(!comparing_); });
-    command(&FmController::undoClicked, [this] { editor_.undoStack().undo(); });
-    command(&FmController::redoClicked, [this] { editor_.undoStack().redo(); });
-    command(&FmController::readClicked, [this] { readVoice(); });
+    command(&SurfaceController::compareClicked, [this] { setComparing(!comparing_); });
+    command(&SurfaceController::undoClicked, [this] { editor_.undoStack().undo(); });
+    command(&SurfaceController::redoClicked, [this] { editor_.undoStack().redo(); });
+    command(&SurfaceController::readClicked, [this] { readVoice(); });
 }
 
 void MainWindow::connectController(bool on)
@@ -473,7 +496,7 @@ void MainWindow::connectController(bool on)
     controllerStatus_->setText(tr("Connecting..."));
     controllerPort_ = std::make_unique<ControllerPort>(backend_);
     auto *port = controllerPort_.get();
-    connect(port, &ControllerPort::received, controller_, &FmController::handle);
+    connect(port, &ControllerPort::received, controller_, &SurfaceController::handle);
     connect(
         port, &ControllerPort::failed, this,
         [this, port](const QString &message) {
@@ -485,7 +508,7 @@ void MainWindow::connectController(bool on)
             message_->showProblem(tr("The Launch Control XL 3 cannot be used. %1").arg(message));
         },
         Qt::QueuedConnection);
-    port->open(in, out, FmController::startMessages(), FmController::endMessages());
+    port->open(in, out, SurfaceController::startMessages(), SurfaceController::endMessages());
     QTimer::singleShot(3000, port, [this] {
         if (!controller_->active() && controllerStatus_->text() == tr("Connecting..."))
             controllerStatus_->setText(tr("No answer"));
@@ -496,9 +519,10 @@ void MainWindow::updateController()
 {
     if (!controller_)
         return;
-    FmController::State s;
+    SurfaceController::State s;
     s.voice = editor_.patch().has_value();
     s.locked = busy_ || comparing_;
+    s.live = live_;
     s.comparing = comparing_;
     s.canCompare = compare_->isEnabled();
     s.canUndo = s.voice && !s.locked && editor_.undoStack().canUndo();

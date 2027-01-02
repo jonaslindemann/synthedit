@@ -177,6 +177,24 @@ void LayerPage::select(int layer)
 {
     layers_->setCurrentIndex(layer - 1);
     cards_->button(layer)->setChecked(true);
+    emit selected(layer);
+}
+
+void LayerPage::stepInstrument(int step)
+{
+    const int layer = layers_->currentIndex() + 1;
+    const auto id = layerId(layer) + "instrument";
+    const auto *bank = instrumentsOf(layer);
+    const int last = bank ? bank->size - 1 : parameter(id).max;
+    if (const int next = std::clamp(value(id) + step, 0, std::max(last, 0)); next != value(id))
+        emit edited(index(id), next, 0);
+}
+
+QString LayerPage::instrumentText() const
+{
+    const int layer = layers_->currentIndex() + 1;
+    const auto name = instrumentName(layer);
+    return name.isEmpty() ? tr("No. %1").arg(value(layerId(layer) + "instrument")) : name;
 }
 
 QWidget *LayerPage::buildSound(int layer)

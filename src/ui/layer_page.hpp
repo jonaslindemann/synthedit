@@ -42,7 +42,12 @@ public:
     // One bank per ROM, perhaps without names so far; reading: they are on their way.
     void showInstruments(const std::vector<synth::BankDef> &banks, bool reading);
 
+    // Of the layer shown.
+    void stepInstrument(int step);
+    QString instrumentText() const;
+
 signals:
+    void selected(int layer);
     void instrumentNamesWanted();
 
 protected:

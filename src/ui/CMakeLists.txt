@@ -9,6 +9,7 @@ add_library(synthedit_ui STATIC
   fm_page.cpp fm_page.hpp
   fm_views.cpp fm_views.hpp
   knob.cpp knob.hpp
+  layer_controller.cpp layer_controller.hpp
   layer_page.cpp layer_page.hpp
   main_window.cpp main_window.hpp
   midi_worker.cpp midi_worker.hpp
@@ -18,6 +19,7 @@ add_library(synthedit_ui STATIC
   patch_editor.cpp patch_editor.hpp
   stage_envelope_view.cpp stage_envelope_view.hpp
   status_label.cpp status_label.hpp
+  surface_controller.cpp surface_controller.hpp
   theme.cpp theme.hpp
   voice_library.cpp voice_library.hpp)
 target_link_libraries(synthedit_ui PUBLIC Qt6::Widgets Qt6::Sql synthcore)

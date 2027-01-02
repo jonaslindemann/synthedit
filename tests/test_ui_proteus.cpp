@@ -8,6 +8,7 @@
 #include <fstream>
 
 #include "devices/yamaha4op_driver.hpp"
+#include "fake_lcxl3.hpp"
 #include "fake_proteus2000.hpp"
 #include "ui/application.hpp"
 #include "ui/controllers_page.hpp"
@@ -21,6 +22,7 @@ class TestUiProteus : public QObject {
     std::shared_ptr<const DeviceDescription> device_, tx81z_;
     MidiBackend backend_;
     DriverFactory makeDriver_;
+    FakeLcxl3 surface_; // a controller
     std::unique_ptr<MainWindow> window_;
     FakeProteus2000 *synth_ = nullptr; // belongs to the window's MIDI thread: look only when it is idle
 
@@ -67,7 +69,10 @@ private slots:
     {
         device_ = load(PROTEUS2000_JSON);
         tx81z_ = load(TX81Z_JSON);
-        backend_.list = [] { return PortNames{{"Synth"}, {"Synth"}}; };
+        backend_.list = [] { return PortNames{{"Synth", "MIDIIN2 (LCXL3 1)"}, {"Synth", "MIDIOUT2 (LCXL3 1)"}}; };
+        backend_.openRaw = [this](const std::string &, const std::string &, FakeLcxl3::Receive receive) {
+            return surface_.connect(std::move(receive));
+        };
         backend_.open = [this](const std::string &, const std::string &,
                                SysexInbox &inbox) -> std::unique_ptr<MidiTransport> {
             auto synth = std::make_unique<FakeProteus2000>(device_, 18, 2, inbox);
@@ -310,6 +315,92 @@ private slots:
         QCOMPARE(knob->value(), 90);
         QVERIFY(agrees());
         QCOMPARE(synth_->turned[31], 90);
+    }
+
+    void usesLaunchControl()
+    {
+        using namespace synth::lcxl3;
+        const auto shows = [&](int target) { return QString::fromStdString(surface_.display(target)); };
+        const auto bright = [&](int control) {
+            const auto c = surface_.light(control);
+            return std::max({c.red, c.green, c.blue}) > 50;
+        };
+        find<QCheckBox>("controllerOn")->setChecked(true);
+        QTRY_COMPARE(shows(kFaders + 7), "Layer 4|Pan|-");
+        QCOMPARE(shows(kKnobs), "A|Not used|-");
+        surface_.turn(0, 5); // no preset yet
+        surface_.press(8 + 7);
+        QTRY_COMPARE(shows(kStationary), "Proteus 2000|Voice|usr:0");
+        QTRY_VERIFY(find<QPushButton>("read")->isEnabled());
+
+        // Realtime controllers: knobs 1-12, with what they do.
+        control<QSpinBox>("layer1.instrument")->setValue(5);
+        control<QComboBox>("layer1.cord4.source")->setCurrentText("MIDI B");
+        control<QComboBox>("layer1.cord4.destination")->setCurrentText("Filter Frequency");
+        control<QSpinBox>("layer1.cord4.amount")->setValue(100);
+        QTRY_COMPARE(shows(kKnobs + 1), "B|Filter Frequency|0");
+        QTRY_VERIFY(bright(kKnobs + 1) && !bright(kKnobs));
+        surface_.turn(1, 30);
+        QTRY_COMPARE(shows(kKnobs + 1), "B|Filter Frequency|30");
+        QCOMPARE(find<Knob>("controllerKnobB")->value(), 30);
+        surface_.turn(11, -3); // at its end already
+        surface_.turn(11, 127);
+        QTRY_COMPARE(find<QSpinBox>("controllerNumberL")->value(), 127);
+        find<Knob>("controllerKnobB")->setValue(64);
+        QTRY_COMPARE(shows(kKnobs + 1), "B|Filter Frequency|64");
+
+        // The selected layer.
+        surface_.press(8 + 1);
+        QTRY_VERIFY(find<LayerCard>("layerCard2")->isChecked());
+        surface_.turn(12, 10);
+        QTRY_COMPARE(shown("layer2.filter.frequency"), 10);
+        QTRY_COMPARE(shows(kKnobs + 12), "L2 Filter|Frequency|10");
+        find<LayerCard>("layerCard3")->click();
+        QTRY_COMPARE(shows(kKnobs + 12), "L3 Filter|Frequency|0");
+        surface_.turn(20, 7);
+        QTRY_COMPARE(shown("layer3.filterEnv.attack1Rate"), 7);
+        QCOMPARE(shown("layer2.filterEnv.attack1Rate"), 0);
+        // The instrument's own envelope cannot be changed.
+        QCOMPARE(shows(kKnobs + 16), "L3 Volume env|Attack 1|Factory");
+        QTRY_VERIFY(!bright(kKnobs + 16));
+        surface_.turn(16, 9);
+        control<QComboBox>("layer3.volumeEnv.mode")->setCurrentText("Time-based");
+        QTRY_COMPARE(shows(kKnobs + 16), "L3 Volume env|Attack 1|0");
+        QTRY_VERIFY(bright(kKnobs + 16));
+        surface_.turn(16, 9);
+        QTRY_COMPARE(shown("layer3.volumeEnv.attack1Rate"), 9);
+
+        // Instrument and filter type.
+        surface_.press(1);
+        QTRY_COMPARE(shown("layer3.instrument"), 1);
+        QTRY_COMPARE(shows(kOverlay), "Layer 3|Instrument|No. 1");
+        surface_.press(0);
+        surface_.press(0); // not below "None"
+        QTRY_COMPARE(shows(kOverlay), "Layer 3|Instrument|None");
+        auto *type = control<QComboBox>("layer3.filter.type");
+        const int before = type->currentIndex();
+        surface_.press(3);
+        QTRY_COMPARE(type->currentIndex(), before + 1);
+        QTRY_COMPARE(shows(kOverlay), "Layer 3|Filter type|" + type->currentText());
+
+        // Faders are for all layers and select none. They wait for the value.
+        surface_.slide(0, 0);
+        QTRY_COMPARE(shows(kFaders), "Move up to 0|Layer 1 Volume|-96");
+        surface_.slide(0, 127);
+        QTRY_COMPARE(shown("layer1.volume"), 10);
+        surface_.slide(7, 0);
+        surface_.slide(7, 127);
+        QTRY_COMPARE(shown("layer4.pan"), 63);
+        QVERIFY(find<LayerCard>("layerCard3")->isChecked());
+        surface_.press(8 + 5);
+        QTRY_COMPARE(shown("layer4.pan"), 0);
+
+        // The synth got it all.
+        QVERIFY(agrees());
+        QCOMPARE(synth_->turned[32], 64);
+        QCOMPARE(synth_->turned[49], 127);
+        window_.reset();
+        QVERIFY(!surface_.dawMode());
     }
 
     void followsEffects()

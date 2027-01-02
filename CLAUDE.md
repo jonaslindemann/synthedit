@@ -35,7 +35,8 @@ All are connected through WIDI Bluetooth MIDI adapters.
   against the simulated synth; no result from the real one noted yet.
 - Compare (A/B) is tested only against the simulated synth.
 - Renaming in the library is tested automatically only; it does not involve the synth.
-- Launch Control XL 3 as a controller: works with the real one and the real TX81Z.
+- Launch Control XL 3 as a controller: works with the real one, both with
+  the real TX81Z and the real Proteus 2000.
 - Proteus 2000: `p2k_cli` reads identity, ROMs, presets and names from the real synth (over
   WIDI), changes single parameters of the edit buffer (layer 1's volume) and sends whole
   presets to it, verified by read-back and by ear. The driver works there for reading, sending and editing: all 735
@@ -141,7 +142,8 @@ depend only on `core`.
   always have a number box. Output level is a slider, like the fader it will have on the
   controller. One drag or turn of the wheel is one undo step (sliderPressed to sliderReleased).
 - Controller: switched on in the MIDI settings, off by default, as its DAW mode cannot be shared
-  with other programs. FmController decides what its controls do and shows; ControllerPort does
+  with other programs. SurfaceController has what all synths share,
+  FmController and LayerController decide what its controls do and show; ControllerPort does
   its MIDI on a thread and drops outdated texts. Everything is sent again when the controller
   reports a mode change. Knobs are relative; faders wait until they pass the value. DAW mode is
   switched off when the window closes. Edits are ignored while locked or behind a dialog.
@@ -289,7 +291,8 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
 
 ## Next step
 
-Possible for the controller: MIDI learn, the buttons on the side.
+Possible for the controller: MIDI learn, the buttons on the side, and for the Proteus the upper
+buttons 5-8.
 
 Not decided: TX81Z performances or the JV-1080/2080 driver. The TX81Z is connected through the
 WIDI Uhost. `.syx` files are ignored by git; the factory banks are in `assets/banks/`
