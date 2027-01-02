@@ -1846,6 +1846,10 @@ void MainWindow::updateCompare()
 void MainWindow::showValue(std::size_t index, int raw)
 {
     widgets_[index]->setValue(raw);
+    const auto &all = device_->parameters;
+    for (std::size_t i = 0; i < all.size(); ++i)
+        if (!all[i].scaleBy.empty() && all[i].scaleBy == all[index].id)
+            widgets_[i]->setScale(all[i].scaleFor(raw));
     for (auto *page : editorPages_)
         page->showValue(index, raw);
     if (controller_)

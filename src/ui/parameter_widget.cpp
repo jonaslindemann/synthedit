@@ -7,24 +7,29 @@
 #include "core/midi_session.hpp"
 #include "knob.hpp"
 
-namespace {
-
-// Shows the names that some values have.
+// Shows the names that some values have, and units.
 class NumberBox : public QSpinBox {
 public:
-    explicit NumberBox(const synth::ParameterDef &def) : def_(def)
+    explicit NumberBox(const synth::ParameterDef &def) : def_(def), scale_(def.scale.get())
     {}
+    void setScale(const synth::Scale *scale)
+    {
+        if (scale == scale_)
+            return;
+        scale_ = scale;
+        setSuffix({}); // writes the text again
+    }
 
 protected:
     QString textFromValue(int shown) const override
     {
-        return QString::fromStdString(def_.display(shown - def_.displayOffset));
+        return QString::fromStdString(def_.display(shown - def_.displayOffset, scale_));
     }
     int valueFromText(const QString &text) const override
     {
         try
         {
-            return synth::parseDisplayValue(def_, text.trimmed().toStdString()) + def_.displayOffset;
+            return synth::parseDisplayValue(def_, text.trimmed().toStdString(), scale_) + def_.displayOffset;
         } catch (const std::invalid_argument &)
         {
             return value();
@@ -32,11 +37,11 @@ protected:
     }
     QValidator::State validate(QString &text, int &position) const override
     {
-        if (def_.names.empty())
+        if (def_.names.empty() && !scale_)
             return QSpinBox::validate(text, position);
         try
         {
-            synth::parseDisplayValue(def_, text.trimmed().toStdString());
+            synth::parseDisplayValue(def_, text.trimmed().toStdString(), scale_);
             return QValidator::Acceptable;
         } catch (const std::invalid_argument &)
         {
@@ -46,7 +51,27 @@ protected:
 
 private:
     synth::ParameterDef def_;
+    const synth::Scale *scale_;
 };
+
+namespace {
+
+// Of the longest text that is not just a number.
+int textWidth(const synth::ParameterDef &def, const QFontMetrics &metrics)
+{
+    int width = 0;
+    const auto add = [&](const std::string &text) {
+        width = std::max(width, metrics.horizontalAdvance(QString::fromStdString(text)));
+    };
+    for (const auto &[raw, text] : def.names)
+        add(text);
+    const auto addLast = [&](const synth::Scale &s) { add(s.text(static_cast<int>(s.values.size()) - 1)); };
+    if (def.scale)
+        addLast(*def.scale);
+    for (const auto &[value, scale] : def.scales)
+        addLast(*scale);
+    return width;
+}
 
 } // namespace
 
@@ -100,7 +125,7 @@ ParameterWidget::ParameterWidget(const synth::ParameterDef &def, Style style, QW
             layout->setSpacing(above ? 2 : 6);
             spin_->setButtonSymbols(QAbstractSpinBox::NoButtons);
             spin_->setAlignment(Qt::AlignCenter);
-            spin_->setFixedWidth(40);
+            spin_->setFixedWidth(std::max(40, textWidth(def, spin_->fontMetrics()) + 14));
         }
         else if (style == Style::Number)
             spin_->setMinimumWidth(62); // less than Qt asks for, enough for three characters
@@ -111,9 +136,7 @@ ParameterWidget::ParameterWidget(const synth::ParameterDef &def, Style style, QW
             widest.setRange(-99, 99);
             int width = widest.sizeHint().width();
             const int frame = width - widest.fontMetrics().horizontalAdvance("-99");
-            for (const auto &[raw, text] : def.names)
-                width = std::max(width, frame + widest.fontMetrics().horizontalAdvance(QString::fromStdString(text)));
-            spin_->setMinimumWidth(width);
+            spin_->setMinimumWidth(std::max(width, frame + textWidth(def, widest.fontMetrics())));
         }
         spin_->setKeyboardTracking(false); // typing 80 must not send 8 first
         connect(spin_, &QSpinBox::valueChanged, this, [this](int shown) { emit edited(shown - displayOffset_, 0); });
@@ -143,6 +166,12 @@ void ParameterWidget::setValue(int raw)
     if (slider_)
         slider_->setValue(raw);
     spin_->setValue(raw + displayOffset_);
+}
+
+void ParameterWidget::setScale(const synth::Scale *scale)
+{
+    if (spin_)
+        spin_->setScale(scale);
 }
 
 bool ParameterWidget::eventFilter(QObject *object, QEvent *event)

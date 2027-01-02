@@ -81,6 +81,7 @@ protected:
     virtual void showPartLights() = 0; // all but those of the commands
 
     std::size_t indexOf(const std::string &id) const;
+    std::string text(std::size_t index, int raw) const; // as shown to the user
     void edit(const Control &control, int raw);
     bool editable() const
     {

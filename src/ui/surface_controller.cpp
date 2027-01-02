@@ -48,6 +48,12 @@ std::size_t SurfaceController::indexOf(const std::string &id) const
     return static_cast<std::size_t>(&device_.parameter(id) - all.data());
 }
 
+std::string SurfaceController::text(std::size_t index, int raw) const
+{
+    const auto &p = device_.parameters[index];
+    return p.scaleBy.empty() ? p.display(raw) : p.display(raw, p.scaleFor(values_[indexOf(p.scaleBy)]));
+}
+
 std::vector<Bytes> SurfaceController::startMessages()
 {
     return {lcxl3::dawMode(true), lcxl3::selectControlMode()};
@@ -175,8 +181,9 @@ void SurfaceController::setState(const State &state)
 void SurfaceController::showValue(std::size_t index, int raw)
 {
     values_.at(index) = raw;
+    const auto &all = device_.parameters;
     for (auto &c : knobs_)
-        if (c.index == index)
+        if (c.index == index || (c.index < all.size() && all[c.index].scaleBy == all[index].id))
             showControl(c);
     for (auto &c : faders_)
         if (c.index == index)
@@ -207,7 +214,7 @@ void SurfaceController::step(std::size_t index, int step, const std::string &tit
     }
     if (raw != values_[index])
         emit edited(static_cast<int>(index), raw, 0);
-    showOverlay(title, name, p.display(values_[index]));
+    showOverlay(title, name, text(index, values_[index]));
 }
 
 void SurfaceController::light(int control, lcxl3::Color color)
@@ -237,15 +244,14 @@ void SurfaceController::showTexts(int target, const std::string &title, const st
 
 void SurfaceController::showControl(const Control &c)
 {
-    const auto &p = device_.parameters[c.index];
     const int value = values_[c.index];
     if (!state_.voice)
         showTexts(c.target, c.title, c.name, "-");
     else if (c.position && !c.caught && *c.position != value)
-        showTexts(c.target, (*c.position < value ? "Move up to " : "Move down to ") + p.display(value),
-                  c.title + " " + c.name, p.display(*c.position));
+        showTexts(c.target, (*c.position < value ? "Move up to " : "Move down to ") + text(c.index, value),
+                  c.title + " " + c.name, text(c.index, *c.position));
     else
-        showTexts(c.target, c.title, c.name, p.display(value));
+        showTexts(c.target, c.title, c.name, text(c.index, value));
 }
 
 void SurfaceController::showOverlay(const std::string &title, const std::string &name, const std::string &value)

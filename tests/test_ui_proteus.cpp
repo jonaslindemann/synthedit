@@ -261,6 +261,46 @@ private slots:
         QVERIFY(agrees());
     }
 
+    void showsUnits()
+    {
+        click("read");
+        auto *frequency = control<QSpinBox>("layer1.filter.frequency");
+        auto *type = control<QComboBox>("layer1.filter.type");
+        type->setCurrentText("Classic 4 LPF");
+        frequency->setValue(0);
+        QCOMPARE(frequency->text(), "57 Hz");
+        type->setCurrentText("Shallow 2 HPF");
+        QCOMPARE(frequency->text(), "69 Hz");
+        type->setCurrentText("Ooh-To-Aah 6 VOW");
+        QCOMPARE(frequency->text(), "0");
+        find<QAction>("undo")->trigger();
+        QCOMPARE(frequency->text(), "69 Hz");
+        QCOMPARE(control<QSpinBox>("layer2.filter.frequency")->text(), "57 Hz");
+
+        // Typed in the unit, to the nearest value. What is out of range is not taken.
+        const auto enter = [](QSpinBox *box, const char *text) {
+            box->setFocus();
+            box->selectAll();
+            QTest::keyClicks(box, text);
+            QTest::keyClick(box, Qt::Key_Return);
+        };
+        enter(frequency, "18000");
+        QCOMPARE(shown("layer1.filter.frequency"), 255);
+        enter(frequency, "70.5");
+        QCOMPARE(shown("layer1.filter.frequency"), 1);
+        QCOMPARE(frequency->text(), "71 Hz");
+        enter(frequency, "5");
+        QCOMPARE(frequency->text(), "71 Hz");
+        auto *glide = control<QSpinBox>("layer1.glideRate");
+        glide->setValue(0);
+        QCOMPARE(glide->text(), "0.000 s/oct");
+        find<QTabBar>("layerSections")->setCurrentIndex(1);
+        enter(glide, "0.05");
+        QCOMPARE(shown("layer1.glideRate"), 24);
+        QCOMPARE(glide->text(), "0.050 s/oct");
+        QVERIFY(agrees());
+    }
+
     void playsControllers()
     {
         auto *knob = find<Knob>("controllerKnobA");
@@ -354,9 +394,9 @@ private slots:
         QTRY_VERIFY(find<LayerCard>("layerCard2")->isChecked());
         surface_.turn(12, 10);
         QTRY_COMPARE(shown("layer2.filter.frequency"), 10);
-        QTRY_COMPARE(shows(kKnobs + 12), "L2 Filter|Frequency|10");
+        QTRY_COMPARE(shows(kKnobs + 12), "L2 Filter|Frequency|77 Hz");
         find<LayerCard>("layerCard3")->click();
-        QTRY_COMPARE(shows(kKnobs + 12), "L3 Filter|Frequency|0");
+        QTRY_COMPARE(shows(kKnobs + 12), "L3 Filter|Frequency|57 Hz");
         surface_.turn(20, 7);
         QTRY_COMPARE(shown("layer3.filterEnv.attack1Rate"), 7);
         QCOMPARE(shown("layer2.filterEnv.attack1Rate"), 0);

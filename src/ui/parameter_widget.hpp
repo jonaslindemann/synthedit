@@ -8,6 +8,8 @@
 #include "core/synthcore.hpp"
 
 // A list for named values, otherwise a number box, if wanted with a slider or a knob.
+class NumberBox;
+
 class ParameterWidget : public QWidget {
     Q_OBJECT
 public:
@@ -25,6 +27,8 @@ public:
 
     // Shows a raw value without reporting an edit.
     void setValue(int raw);
+    // For a parameter whose scale depends on another one. The description must outlive this.
+    void setScale(const synth::Scale *scale);
 
 signals:
     void edited(int raw, int gesture); // gesture: see PatchEditor::setValue
@@ -39,5 +43,5 @@ private:
     int gesture_ = 0;
     QComboBox *combo_ = nullptr;
     QAbstractSlider *slider_ = nullptr; // or a knob
-    QSpinBox *spin_ = nullptr;
+    NumberBox *spin_ = nullptr;
 };

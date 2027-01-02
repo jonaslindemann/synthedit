@@ -239,6 +239,55 @@ void testDescription(const Device &device, const char *ranges)
     CHECK(rate.display(-25) == "8/1" && rate.display(-1) == "1/32" && rate.display(0) == "0");
     CHECK(parseDisplayValue(rate, "1/4") == -10 && parseDisplayValue(rate, "64") == 64);
     CHECK(device->parameter("layer1.keyHigh").display(127) == "G8");
+
+    // Units, computed as the specification does.
+    const auto &frequency = device->parameter("layer2.filter.frequency"),
+               &type = device->parameter("layer2.filter.type");
+    const auto shown = [&](int t, int raw) {
+        patch.set(type, t);
+        patch.set(frequency, raw);
+        return patch.display(frequency);
+    };
+    struct Table {
+        int type, top, factor;
+    };
+    for (const auto &t : {Table{0, 20000, 1002},
+                          {1, 20000, 1002},
+                          {2, 20000, 1002},
+                          {8, 18000, 1003},
+                          {9, 18000, 1003},
+                          {16, 10000, 1006},
+                          {18, 10000, 1006},
+                          {34, 10000, 1006}})
+        for (int raw = 255, hz = t.top; raw >= 0; --raw, hz = hz * t.factor / 1024)
+        {
+            const auto text = shown(t.type, raw);
+            CHECK(text == std::to_string(hz) + " Hz");
+            CHECK(parseDisplayValue(frequency, text, patch.scaleOf(frequency)) == raw);
+        }
+    CHECK(shown(127, 100) == "100" && shown(80, 100) == "100" && shown(163, 100) == "100");
+    CHECK(parseDisplayValue(frequency, "100", patch.scaleOf(frequency)) == 100);
+    const auto refuses = [](const ParameterDef &p, const char *text, const Scale *scale) {
+        try
+        {
+            parseDisplayValue(p, text, scale);
+        } catch (const std::invalid_argument &)
+        {
+            return true;
+        }
+        return false;
+    };
+    const auto *hz = frequency.scaleFor(0);
+    CHECK(parseDisplayValue(frequency, "1000", hz) == 118 && parseDisplayValue(frequency, "58.9hz", hz) == 1);
+    for (const char *text : {"56", "20001", "", "Hz", "100 s", "100 Hzz", "nan"})
+        CHECK(refuses(frequency, text, hz));
+    const auto &glide = device->parameter("layer1.glideRate");
+    CHECK(glide.display(0) == "0.000 s/oct" && glide.display(24) == "0.050 s/oct");
+    CHECK(glide.display(48) == "0.208 s/oct" && glide.display(127) == "32.738 s/oct");
+    for (int raw = 0; raw <= 127; ++raw)
+        CHECK(parseDisplayValue(glide, glide.display(raw)) == raw);
+    CHECK(parseDisplayValue(glide, "0,05 s") == 24 && refuses(glide, "33", glide.scale.get()));
+
     bool refused = false;
     try
     {

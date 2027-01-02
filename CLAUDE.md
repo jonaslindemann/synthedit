@@ -236,8 +236,12 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
 - Seen on the display: cords are numbered from 1; the volume envelope has no repeat, so parameter
   1832 (not in the specification) is left out; the order of the keyboard tunings, which is
   Edisyn's and not the specification's (value 5 is Vallotti).
-  LFO, glide and filter frequencies are shown as raw numbers; the specification has formulas
-  for glide and filter.
+- Units: filter frequency (Hz) and glide (s/oct) follow the specification's formulas, as `scales`
+  in the description; the table for the filter depends on its type. Vowel, phaser, flanger and
+  12th-order filters have none and show the raw number. Not compared with the display yet: the
+  specification says band-pass starts at 57 Hz, but its formula gives 83. LFO rates are raw numbers:
+  the specification has no formula, only Edisyn has a list (0.08-18.14 Hz). Numbers are typed in
+  the unit shown, also in `p2k_cli edit`.
 - Envelopes play attack 1, attack 2, decay 1, decay 2, hold at decay 2's level until the key is
   released, then release 1 and 2; the parameter ids are in another order. Rate 0 as the fastest is
   inferred from a guitar preset with attack rates of 0, not confirmed. In mode "Factory" the

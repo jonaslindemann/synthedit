@@ -384,7 +384,6 @@ int edit(const Options &o, bool every)
         std::find_if(all.begin(), all.end(), [&](const ParameterDef &d) { return !every && d.id == o.args[1]; });
     if (!every && p == all.end())
         throw UsageError("unknown parameter: " + o.args[1]);
-    const int value = every ? 0 : parseDisplayValue(*p, o.args[2]);
 
     const auto ports = WinMidiTransport::list();
     const Proteus2000Driver driver(device, o.id);
@@ -449,10 +448,10 @@ int edit(const Options &o, bool every)
         std::cout << (restored ? "The preset is back as it was\n" : "Select the preset again on the synth\n");
         return wrong == 0 && restored ? 0 : 1;
     }
-    change(*p, value);
+    change(*p, parseDisplayValue(*p, o.args[2], before.scaleOf(*p)));
     const auto after = read();
-    std::cout << before.name() << ": " << p->id << " was " << p->display(before.get(*p)) << ", is "
-              << p->display(after.get(*p)) << "\n";
+    std::cout << before.name() << ": " << p->id << " was " << before.display(*p) << ", is " << after.display(*p)
+              << "\n";
     const bool ok = differences(wanted, after).empty();
     std::cout << (ok ? "Nothing else changed\n" : "NOT as expected:\n");
     for (const auto &d : differences(wanted, after))
@@ -499,7 +498,7 @@ int show(const Options &o)
             if (!p.accepts(value))
                 std::cout << "  " << p.id << " = " << value << "  (unexpected)\n";
             else if (o.args.size() == 2)
-                std::cout << "  " << p.id << " = " << p.display(value) << "\n";
+                std::cout << "  " << p.id << " = " << patch.display(p) << "\n";
         }
     }
     return 0;

@@ -361,8 +361,9 @@ inline std::vector<Patch> decodeVoicesFromAnyDevice(const DriverFactory &makeDri
 }
 
 // Reads a value as the user sees it (a label, or a number including
-// displayOffset) and returns the raw value.
-inline int parseDisplayValue(const ParameterDef &p, std::string_view text)
+// displayOffset) and returns the raw value. With a scale the number is in its unit, which can
+// be left out, and the nearest value is taken.
+inline int parseDisplayValue(const ParameterDef &p, std::string_view text, const Scale *scale)
 {
     const auto lower = [](std::string_view s) {
         std::string out(s);
@@ -384,12 +385,31 @@ inline int parseDisplayValue(const ParameterDef &p, std::string_view text)
     for (const auto &[raw, name] : p.names)
         if (p.accepts(raw) && lower(name) == lower(text))
             return raw;
+    if (scale)
+    {
+        std::string number = lower(text);
+        std::replace(number.begin(), number.end(), ',', '.');
+        double value = 0;
+        const auto [end, ec] = std::from_chars(number.data(), number.data() + number.size(), value);
+        std::string_view unit(end, static_cast<std::size_t>(number.data() + number.size() - end));
+        while (unit.starts_with(' '))
+            unit.remove_prefix(1);
+        if (ec != std::errc{} || !lower(scale->unit).starts_with(unit) || !(value >= scale->values.front()) ||
+            value > scale->values.back())
+            throw std::invalid_argument(p.id + " must be from " + scale->text(0) + " to " +
+                                        scale->text(static_cast<int>(scale->values.size()) - 1));
+        return scale->nearest(value);
+    }
     int shown = 0;
     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), shown);
     if (ec != std::errc{} || end != text.data() + text.size() || shown < p.min + p.displayOffset ||
         shown > p.max + p.displayOffset)
         throw std::invalid_argument(p.id + " must be a number from " + p.display(p.min) + " to " + p.display(p.max));
     return shown - p.displayOffset;
+}
+inline int parseDisplayValue(const ParameterDef &p, std::string_view text)
+{
+    return parseDisplayValue(p, text, p.scale.get());
 }
 
 } // namespace synth

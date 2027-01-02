@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <functional>
 #include <map>
@@ -34,6 +36,29 @@ enum class Encoding {
     S14      // 2 bytes of 7 bits, least significant first, signed (E-mu)
 };
 
+// What raw values stand for, in a unit such as Hz.
+struct Scale {
+    std::string unit;
+    int decimals = 0;
+    std::vector<double> values; // rising, of the raw values from 0 on
+
+    bool has(int raw) const
+    {
+        return raw >= 0 && static_cast<std::size_t>(raw) < values.size();
+    }
+    std::string text(int raw) const
+    {
+        char number[32];
+        std::snprintf(number, sizeof number, "%.*f", decimals, values.at(static_cast<std::size_t>(raw)));
+        return number + (" " + unit);
+    }
+    int nearest(double value) const
+    {
+        const auto closer = [&](double a, double b) { return std::abs(a - value) < std::abs(b - value); };
+        return static_cast<int>(std::min_element(values.begin(), values.end(), closer) - values.begin());
+    }
+};
+
 struct ParameterDef {
     std::string id;    // stable key, e.g. "op1.level"
     std::string name;  // UI label
@@ -45,11 +70,21 @@ struct ParameterDef {
     Encoding encoding = Encoding::U7;
     int min = 0;
     int max = 127;
-    int displayOffset = 0;            // shown value = raw + displayOffset
-    int number = 0;                   // the synth's own number for it, if it has one
-    std::vector<std::string> labels;  // a choice: the names of all its values
-    std::vector<int> values;          // the raw value of each label; empty: min, min + 1...
-    std::map<int, std::string> names; // not a choice, but these values have names
+    int displayOffset = 0;              // shown value = raw + displayOffset
+    int number = 0;                     // the synth's own number for it, if it has one
+    std::vector<std::string> labels;    // a choice: the names of all its values
+    std::vector<int> values;            // the raw value of each label; empty: min, min + 1...
+    std::map<int, std::string> names;   // not a choice, but these values have names
+    std::shared_ptr<const Scale> scale; // none: the numbers are shown
+    // The scale can depend on the value of another parameter; without one there, numbers are shown.
+    std::string scaleBy;
+    std::map<int, std::shared_ptr<const Scale>> scales;
+
+    const Scale *scaleFor(int valueOfOther) const
+    {
+        const auto it = scales.find(valueOfOther);
+        return it == scales.end() ? nullptr : it->second.get();
+    }
 
     int valueOfLabel(std::size_t i) const
     {
@@ -78,10 +113,16 @@ struct ParameterDef {
 
     std::string display(int raw) const
     {
+        return display(raw, scale.get());
+    }
+    std::string display(int raw, const Scale *s) const
+    {
         if (const auto i = labelOf(raw))
             return labels[*i];
         if (const auto it = names.find(raw); it != names.end())
             return it->second;
+        if (s && s->has(raw))
+            return s->text(raw);
         return std::to_string(raw + displayOffset);
     }
 };
@@ -178,6 +219,8 @@ public:
                     def.id = inst.at("id").get<std::string>() + "." + def.id;
                     def.group = inst.value("group", def.group);
                     def.page = inst.value("page", t.value("page", def.page));
+                    if (!def.scaleBy.empty())
+                        def.scaleBy = inst.at("id").get<std::string>() + "." + def.scaleBy;
                     def.offset += inst.at("base").at(def.block).get<std::size_t>();
                     d.add(std::move(def));
                 }
@@ -210,6 +253,9 @@ private:
                 (p.encoding == Encoding::S14 && p.size != 2) ||
                 (!p.values.empty() && p.values.size() != p.labels.size()))
                 throw std::runtime_error("invalid parameter: " + p.id);
+        for (const auto &p : parameters)
+            if (!p.scaleBy.empty() && !index_.contains(p.scaleBy))
+                throw std::runtime_error("unknown parameter: " + p.scaleBy);
         for (const auto &b : banks)
             if (!b.voices.empty() && static_cast<int>(b.voices.size()) != b.size)
                 throw std::runtime_error("wrong number of voice names: " + b.id);
@@ -298,6 +344,26 @@ private:
                 p.names.emplace(raw++, name.get<std::string>());
         }
         p.displayOffset = j.value("displayOffset", 0);
+        // The name of an entry in "scales", or {"by": PARAMETER, "of": {NAME: [its values]}}.
+        if (const auto it = j.find("scale"); it != j.end())
+        {
+            const auto load = [&](const std::string &name) {
+                const auto &s = device.at("scales").at(name);
+                Scale scale{s.at("unit"), s.value("decimals", 0), s.at("values").get<std::vector<double>>()};
+                if (scale.values.empty() || !std::is_sorted(scale.values.begin(), scale.values.end()))
+                    throw std::runtime_error("invalid scale: " + name);
+                return std::make_shared<const Scale>(std::move(scale));
+            };
+            if (it->is_string())
+                p.scale = load(it->get<std::string>());
+            else
+            {
+                p.scaleBy = it->at("by");
+                for (const auto &[name, values] : it->at("of").items())
+                    for (const auto scale = load(name); const int value : values.get<std::vector<int>>())
+                        p.scales.emplace(value, scale);
+            }
+        }
         return p;
     }
 };
@@ -344,6 +410,16 @@ public:
         for (std::size_t i = 0; i < p.size; ++i)
             v = (v << bits) | b[p.offset + i];
         return v;
+    }
+
+    const Scale *scaleOf(const ParameterDef &p) const
+    {
+        return p.scaleBy.empty() ? p.scale.get() : p.scaleFor(get(device_->parameter(p.scaleBy)));
+    }
+    // A value as the user sees it.
+    std::string display(const ParameterDef &p) const
+    {
+        return p.display(get(p), scaleOf(p));
     }
 
     void set(const ParameterDef &p, int v)
