@@ -157,7 +157,8 @@ private:
     bool busy_ = false; // waiting for the synth
     bool live_ = false; // the synth holds the same voice as the window
     QWidget *pages_;
-    FmPage *fmPage_ = nullptr; // only for 4-operator synths
+    EditorPage *editorPage_ = nullptr; // made for this kind of synth, if there is one
+    FmPage *fmPage_ = nullptr;         // the same; only for 4-operator synths
     // A Launch Control XL 3; only for these too, and if the backend can open it.
     FmController *controller_ = nullptr;
     std::unique_ptr<ControllerPort> controllerPort_; // while it is used

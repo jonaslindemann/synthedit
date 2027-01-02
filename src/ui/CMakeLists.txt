@@ -3,15 +3,18 @@ qt_standard_project_setup()
 add_library(synthedit_ui STATIC
   application.cpp application.hpp
   controller_port.cpp controller_port.hpp
+  editor_page.cpp editor_page.hpp
   fm_controller.cpp fm_controller.hpp
   fm_page.cpp fm_page.hpp
   fm_views.cpp fm_views.hpp
   knob.cpp knob.hpp
+  layer_page.cpp layer_page.hpp
   main_window.cpp main_window.hpp
   midi_worker.cpp midi_worker.hpp
   note_keyboard.cpp note_keyboard.hpp
   parameter_widget.cpp parameter_widget.hpp
   patch_editor.cpp patch_editor.hpp
+  stage_envelope_view.cpp stage_envelope_view.hpp
   status_label.cpp status_label.hpp
   theme.cpp theme.hpp
   voice_library.cpp voice_library.hpp)

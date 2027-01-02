@@ -42,9 +42,11 @@ All are connected through WIDI Bluetooth MIDI adapters.
   parameters changed one by one ((`p2k_cli editall`). Selecting stored presets, user and ROM,
   works there too (`p2k_cli select`).
 - The window works with the Proteus 2000 too (Synth menu): reading, sending, edits, files and
-  library. Works with the real one, including the list of presets; the driver's rules for values that change
-  others match the real one (`p2k_cli editall`). Its pages are generated. The Presets
-  tab lists the banks of the synth and reads their names.
+  library. Works with the real one, including the list of presets; the driver's rules for values
+  that change others match the real one (`p2k_cli editall`). The Presets tab lists the banks of
+  the synth and reads their names.
+- Layers page for the Proteus 2000 (drawn envelopes, filter, LFOs, patchcords): works with the
+  real one.
 - Missing: TX81Z performances (PCED/PMEM), JV drivers.
 
 ## Build and test
@@ -99,9 +101,11 @@ depend only on `core`.
   all MIDI on its own thread. NoteKeyboard plays notes from the computer keyboard
   (Renoise layout, by scan code, through an application event filter) or the mouse;
   notes bypass PacedSender so that they are not late. Specific to
-  some synths are `main.cpp` (`application.cpp` shows one window per synth, one after the other) and FmPage (with fm_views), the editor page for descriptions
-  with the driver `yamaha4op`: one operator at a time, algorithm and envelope drawn. Parameters it
-  does not show, and those of other synths, get generated pages. VoiceLibrary keeps the library in SQLite through Qt Sql
+  some synths are `main.cpp` (`application.cpp` shows one window per synth, one after the other)
+  and the editor pages, which MainWindow chooses by driver. They derive from EditorPage: FmPage
+  (with fm_views) for `yamaha4op`, one operator at a time, algorithm and envelope drawn;
+  LayerPage (with stage_envelope_view) for `proteus2000`, one layer at a time. Parameters they do
+  not show get generated pages. VoiceLibrary keeps the library in SQLite through Qt Sql
   (`library.sqlite` in the user's application data folder).
 - `tests/`: need no hardware; `fake_tx81z.hpp` and `fake_proteus2000.hpp` are simulated synths
 
@@ -227,6 +231,10 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
   Edisyn's and not the specification's (value 5 is Vallotti).
   LFO, glide and filter frequencies are shown as raw numbers; the specification has formulas
   for glide and filter.
+- Envelopes play attack 1, attack 2, decay 1, decay 2, hold at decay 2's level until the key is
+  released, then release 1 and 2; the parameter ids are in another order. Rate 0 as the fastest is
+  inferred from a guitar preset with attack rates of 0, not confirmed. In mode "Factory" the
+  volume envelope is the instrument's, so the page disables its values.
 - Edits go to the preset that parameter 897 selects (-1: edit buffer) and the layer in 898 (0-3).
   The driver puts both and the edit in one message, so that an edit cannot reach a stored preset
   or the wrong layer.

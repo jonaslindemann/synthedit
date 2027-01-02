@@ -1,5 +1,7 @@
 #include "main_window.hpp"
 
+#include "layer_page.hpp"
+
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
@@ -1230,10 +1232,16 @@ QWidget *MainWindow::buildPages()
     };
     if (device_->driver == "yamaha4op")
     {
-        fmPage_ = new FmPage(*device_);
-        connect(fmPage_, &FmPage::edited, &editor_, &PatchEditor::setValue);
+        editorPage_ = fmPage_ = new FmPage(*device_);
         addTab(fmPage_, tr("Editor"));
     }
+    else if (device_->driver == "proteus2000")
+    {
+        editorPage_ = new LayerPage(*device_);
+        addTab(editorPage_, tr("Layers"));
+    }
+    if (editorPage_)
+        connect(editorPage_, &EditorPage::edited, &editor_, &PatchEditor::setValue);
     std::map<std::string, std::set<std::string>> groupsOf;
     std::map<std::string, std::size_t> rowsOf; // a box counts as two more
     for (const auto &p : device_->parameters)
@@ -1250,8 +1258,8 @@ QWidget *MainWindow::buildPages()
     {
         const auto &p = device_->parameters[i];
         const auto report = [this, i](int raw, int gesture) { editor_.setValue(static_cast<int>(i), raw, gesture); };
-        if (fmPage_)
-            if (const auto it = fmPage_->widgets().find(i); it != fmPage_->widgets().end())
+        if (editorPage_)
+            if (const auto it = editorPage_->widgets().find(i); it != editorPage_->widgets().end())
             {
                 widgets_.push_back(it->second);
                 connect(it->second, &ParameterWidget::edited, this, report);
@@ -1693,8 +1701,8 @@ void MainWindow::updateCompare()
 void MainWindow::showValue(std::size_t index, int raw)
 {
     widgets_[index]->setValue(raw);
-    if (fmPage_)
-        fmPage_->showValue(index, raw);
+    if (editorPage_)
+        editorPage_->showValue(index, raw);
     if (controller_)
         controller_->showValue(index, raw);
 }

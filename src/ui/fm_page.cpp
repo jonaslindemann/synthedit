@@ -47,14 +47,8 @@ QGridLayout *pairs(QWidget *parent)
 
 } // namespace
 
-FmPage::FmPage(const DeviceDescription &device, QWidget *parent)
-    : QWidget(parent), device_(device), values_(device.parameters.size())
+FmPage::FmPage(const DeviceDescription &device, QWidget *parent) : EditorPage(device, parent)
 {
-    for (std::size_t i = 0; i < device.parameters.size(); ++i)
-    {
-        indices_[device.parameters[i].id] = i;
-        values_[i] = device.parameters[i].min;
-    }
     auto *layout = new QHBoxLayout(this);
     layout->setContentsMargins(6, 12, 6, 2);
     layout->setSpacing(kGap);
@@ -84,19 +78,6 @@ FmPage::FmPage(const DeviceDescription &device, QWidget *parent)
     drawWaveforms();
     updateAlgorithm();
     select(1);
-}
-
-ParameterWidget *FmPage::control(const std::string &id, ParameterWidget::Style style)
-{
-    const auto index = indices_.at(id);
-    auto *widget = new ParameterWidget(device_.parameters[index], style);
-    widgets_[index] = widget;
-    return widget;
-}
-
-int FmPage::value(const std::string &id) const
-{
-    return values_[indices_.at(id)];
 }
 
 QWidget *FmPage::buildVoice()
@@ -173,7 +154,7 @@ QWidget *FmPage::buildOperator(int op)
         const int column = static_cast<int>(i);
         placeKnob(grid, 1, column, stages[i].second, control(stages[i].first, Style::KnobAboveNumber));
         grid->setColumnStretch(column, 1);
-        indices[i] = static_cast<int>(indices_.at(stages[i].first));
+        indices[i] = index(stages[i].first);
     }
     connect(views.envelope, &EnvelopeView::edited, this,
             [this, indices](EnvelopeView::Parameter parameter, int raw, int gesture) {
@@ -184,7 +165,7 @@ QWidget *FmPage::buildOperator(int op)
     more->addWidget(new QLabel(tr("Rate scaling")));
     more->addWidget(control(id + "rateScaling"));
     more->addStretch(1);
-    if (indices_.contains(id + "egShift")) // operator 1 has none
+    if (has(id + "egShift")) // operator 1 has none
     {
         more->addWidget(new QLabel(tr("EG shift")));
         more->addWidget(control(id + "egShift"));
@@ -225,10 +206,8 @@ QWidget *FmPage::buildOperator(int op)
     return content;
 }
 
-void FmPage::showValue(std::size_t index, int raw)
+void FmPage::valueShown(const std::string &id)
 {
-    values_.at(index) = raw;
-    const auto &id = device_.parameters[index].id;
     if (id == "algorithm" || id == "feedback")
         updateAlgorithm();
     else if (id.starts_with("op") && id.size() > 3 && id[3] == '.')
@@ -286,5 +265,5 @@ void FmPage::updateOperator(int op)
     views.envelope->setOperator(o);
     views.card->setOperator(o);
     views.frequency->setTitle(fixed ? tr("Frequency: %1").arg(o.frequency) : tr("Frequency: note %1").arg(o.frequency));
-    widgets_.at(indices_.at(id + "fixedRange"))->setEnabled(fixed); // has no effect otherwise
+    widget(id + "fixedRange")->setEnabled(fixed); // has no effect otherwise
 }

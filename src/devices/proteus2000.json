@@ -137,12 +137,12 @@
         "Filter Env Release", "Filter Env Sustain", "Filter Env Trigger", "Aux Env Rates",
         "Aux Env Attack", "Aux Env Decay", "Aux Env Release", "Aux Env Sustain", "Aux Env Trigger",
         "LFO 1 Rate", "LFO 1 Trigger", "LFO 2 Rate", "LFO 2 Trigger", "Lag 0", "Lag 1", "Sum", "Switch",
-        "Absolute Value", "Diode", "Flip-Flop", "Quantizer", "Gain 4x", "Cord 0 Amount",
-        "Cord 1 Amount", "Cord 2 Amount", "Cord 3 Amount", "Cord 4 Amount", "Cord 5 Amount",
-        "Cord 6 Amount", "Cord 7 Amount", "Cord 8 Amount", "Cord 9 Amount", "Cord 10 Amount",
-        "Cord 11 Amount", "Cord 12 Amount", "Cord 13 Amount", "Cord 14 Amount", "Cord 15 Amount",
-        "Cord 16 Amount", "Cord 17 Amount", "Cord 18 Amount", "Cord 19 Amount", "Cord 20 Amount",
-        "Cord 21 Amount", "Cord 22 Amount", "Cord 23 Amount"
+        "Absolute Value", "Diode", "Flip-Flop", "Quantizer", "Gain 4x", "Cord 1 Amount",
+        "Cord 2 Amount", "Cord 3 Amount", "Cord 4 Amount", "Cord 5 Amount", "Cord 6 Amount",
+        "Cord 7 Amount", "Cord 8 Amount", "Cord 9 Amount", "Cord 10 Amount", "Cord 11 Amount",
+        "Cord 12 Amount", "Cord 13 Amount", "Cord 14 Amount", "Cord 15 Amount", "Cord 16 Amount",
+        "Cord 17 Amount", "Cord 18 Amount", "Cord 19 Amount", "Cord 20 Amount", "Cord 21 Amount",
+        "Cord 22 Amount", "Cord 23 Amount", "Cord 24 Amount"
       ] }
   },
 

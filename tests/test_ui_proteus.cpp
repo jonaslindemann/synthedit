@@ -9,6 +9,7 @@
 #include "devices/yamaha4op_driver.hpp"
 #include "fake_proteus2000.hpp"
 #include "ui/application.hpp"
+#include "ui/layer_page.hpp"
 
 using namespace synth;
 
@@ -95,8 +96,11 @@ private slots:
         click("read");
         QCOMPARE(find<QLineEdit>("voiceName")->text(), "usr:0");
         auto *tabs = find<QTabWidget>("pages");
-        QCOMPARE(tabs->count(), 13);
-        QCOMPARE(tabs->tabText(0), "Preset");
+        QCOMPARE(tabs->count(), 6);
+        QCOMPARE(tabs->tabText(0), "Layers");
+        // Every parameter has its control.
+        for (const auto &p : device_->parameters)
+            QVERIFY2(window_->findChild<ParameterWidget *>(QString::fromStdString(p.id)), p.id.c_str());
         // Nothing that this synth cannot do.
         for (const char *name : {"readBank", "writeBank", "initBank"})
             QVERIFY(!find<QAction>(name)->isVisible());
@@ -109,12 +113,28 @@ private slots:
         QTest::keyClick(chorus, Qt::Key_Return);
         QCOMPARE(chorus->value(), 0);
         if (const auto path = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !path.isEmpty())
+        {
             for (int i = 0; i < tabs->count(); ++i)
             {
                 tabs->setCurrentIndex(i);
                 QTest::qWait(50);
                 QVERIFY(window_->grab().save(path + QString::number(i) + ".png"));
             }
+            tabs->setCurrentIndex(0);
+            if (const auto file = qEnvironmentVariable("SYNTHEDIT_PRESET"); !file.isEmpty())
+                QVERIFY(window_->openFile(file));
+            QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 20000);
+            for (int i = 0; i < 3; ++i)
+            {
+                find<QTabBar>("layerSections")->setCurrentIndex(i);
+                QTest::qWait(50);
+                QVERIFY(window_->grab().save(path + "layers" + QString::number(i) + ".png"));
+            }
+            find<QTabBar>("layerSections")->setCurrentIndex(0);
+            find<QTabBar>("envelopes1")->setCurrentIndex(1);
+            QTest::qWait(50);
+            QVERIFY(window_->grab().save(path + "layers3.png"));
+        }
     }
 
     void saysWhatToCheck()
@@ -178,6 +198,51 @@ private slots:
         find<QAction>("undo")->trigger();
         QCOMPARE(shown("arp.keyLow"), 0);
         QCOMPARE(shown("arp.keyHigh"), 60);
+        QVERIFY(agrees());
+    }
+
+    void editsLayers()
+    {
+        click("read");
+        auto *card = find<LayerCard>("layerCard2");
+        QCOMPARE(card->accessibleDescription(), "Not used");
+        card->click();
+        auto *volume = find<QWidget>("layer2.volume");
+        QVERIFY(volume->isVisible() && !find<QWidget>("layer1.volume")->isVisible());
+        control<QSpinBox>("layer2.instrument")->setValue(172);
+        QVERIFY(card->accessibleDescription().startsWith("No. 172, 0 dB"));
+
+        // The volume envelope is the instrument's own until another mode is chosen.
+        auto *view = find<StageEnvelopeView>("layer2.volumeEnv.view");
+        QVERIFY(!control<QSpinBox>("layer2.volumeEnv.decay1Rate")->isEnabled());
+        control<QComboBox>("layer2.volumeEnv.mode")->setCurrentText("Time-based");
+        QVERIFY(control<QSpinBox>("layer2.volumeEnv.decay1Rate")->isEnabled());
+
+        const auto drag = [](StageEnvelopeView *v, StageEnvelope::Stage stage, const QPoint &by) {
+            const auto from = v->point(stage).toPoint();
+            QTest::mousePress(v, Qt::LeftButton, {}, from);
+            QTest::mouseMove(v, from + by / 2);
+            QTest::mouseMove(v, from + by);
+            QTest::mouseRelease(v, Qt::LeftButton, {}, from + by);
+        };
+        drag(view, StageEnvelope::Attack1, {20, -60});
+        const int rate = shown("layer2.volumeEnv.attack1Rate"), level = shown("layer2.volumeEnv.attack1Level");
+        QVERIFY(rate > 20 && rate < 127 && level > 20 && level < 100);
+        QCOMPARE(shown("layer2.volumeEnv.attack2Rate"), 0);
+        QVERIFY(agrees());
+        QCOMPARE(synth_->heard.get("layer2.volumeEnv.attack1Rate"), rate);
+        find<QAction>("undo")->trigger(); // one drag, one step
+        QCOMPARE(shown("layer2.volumeEnv.attack1Rate"), 0);
+        QCOMPARE(shown("layer2.volumeEnv.attack1Level"), 0);
+
+        // The others go below 0. The choice stays when another layer is selected.
+        find<QTabBar>("envelopes2")->setCurrentIndex(1);
+        drag(find<StageEnvelopeView>("layer2.filterEnv.view"), StageEnvelope::Release2, {10, 30});
+        QVERIFY(shown("layer2.filterEnv.release2Level") < -10);
+        find<LayerCard>("layerCard3")->click();
+        QVERIFY(find<StageEnvelopeView>("layer3.filterEnv.view")->isVisible());
+        find<QTabBar>("layerSections")->setCurrentIndex(2);
+        QVERIFY(find<QWidget>("layer3.cord24.amount")->isVisible());
         QVERIFY(agrees());
     }
 
