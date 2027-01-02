@@ -79,6 +79,27 @@ inline Bytes parameterEdit(int deviceId, int id, int value)
     return message(deviceId, {0x01, 0x02}, {id, value});
 }
 
+// Changes parameters of the edit buffer, given as id, value, id, value...; layer: 0-3, or -1 for
+// those that belong to none.
+// One message selects and edits, so that the edit cannot go anywhere else. The selection is
+// also what makes edits heard after a whole preset was sent.
+inline Bytes editBufferEdit(int deviceId, int layer, std::initializer_list<int> edits)
+{
+    std::vector<int> words{kPresetSelect, -1};
+    if (layer >= 0)
+        words.insert(words.end(), {kLayerSelect, layer});
+    words.insert(words.end(), edits);
+    auto m = message(deviceId, {0x01, static_cast<int>(words.size())});
+    m.pop_back();
+    for (const int w : words)
+    {
+        m.push_back(w & 0x7F);
+        m.push_back(w >> 7 & 0x7F);
+    }
+    m.push_back(0xF7);
+    return m;
+}
+
 inline Bytes parameterRequest(int deviceId, int id)
 {
     return message(deviceId, {0x02, 0x01}, {id});
@@ -234,7 +255,7 @@ inline std::vector<Bytes> encodeForEditBuffer(int deviceId, const PresetDump &du
     return out;
 }
 
-// Puts an open loop preset dump together.
+// Puts a preset dump together; the synth sends open loop dumps, files may have the other kind.
 class PresetReceiver {
 public:
     enum class Step {
@@ -248,7 +269,7 @@ public:
     {
         if (!isCommand(m, 0x10))
             return Step::Ignored;
-        if (m[6] == 0x03)
+        if (m[6] == 0x03 || m[6] == 0x01)
         {
             if (m.size() < 36)
                 throw std::runtime_error("the header of the preset dump is too short");
@@ -262,7 +283,7 @@ public:
             started_ = true;
             return Step::More;
         }
-        if (m[6] != 0x04 || !started_)
+        if ((m[6] != 0x04 && m[6] != 0x02) || !started_)
             return Step::Ignored;
         if (m.size() < 11 || word(m, 7) != ++packets_)
             throw std::runtime_error("a part of the preset dump is missing");

@@ -5,7 +5,7 @@
 #include <iostream>
 
 #include "cli_ports.hpp"
-#include "devices/proteus2000_protocol.hpp"
+#include "devices/proteus2000_driver.hpp"
 
 using namespace synth;
 
@@ -24,6 +24,9 @@ constexpr const char *kUsage = R"(Usage:
   p2k_cli table FIRST LAST LAYER [options]  ID, value, minimum, maximum and default of many
   p2k_cli set ID LAYER VALUE [options]      change it, then read it back
                                             ID: see E-mu's specification, LAYER: 1-4
+  p2k_cli edit PARAM VALUE [options]        change a parameter by name, as the editor does, e.g.
+                                            edit layer1.filter.type Off; "show" lists the names
+  p2k_cli editall [options]                 change every parameter, compare, put the preset back
   p2k_cli stream ID LAYER COUNT INTERVAL    many changes, one every INTERVAL ms, then the old value
   p2k_cli listen [options]                  guided test: which changes of the preset are heard?
   p2k_cli send FILE [options]               load a saved preset as the current one, then read it back
@@ -38,7 +41,7 @@ Options:
   --pause MS     send: pause after each part of the preset (default 150)
   --save FILE    preset: write the received SysEx to a new file
 
-set, stream, listen and send change the current preset only, until another one is selected.
+set, edit, editall, stream, listen and send change the current preset only, until another one is selected.
 Nothing is stored.
 )";
 
@@ -344,14 +347,82 @@ p2k::PresetDump loadPreset(const std::string &path)
     throw std::runtime_error("no complete preset found in " + path);
 }
 
+std::shared_ptr<const DeviceDescription> loadDevice()
+{
+    std::ifstream in(P2K_JSON);
+    return std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(in)));
+}
+
+// Uses the driver, so that it is tested with the real synth.
+int edit(const Options &o, bool every)
+{
+    if (o.args.size() != (every ? 1 : 3))
+        throw UsageError(every ? "editall takes no arguments" : "edit needs PARAM VALUE");
+    const auto device = loadDevice();
+    const auto &all = device->parameters;
+    const auto p =
+        std::find_if(all.begin(), all.end(), [&](const ParameterDef &d) { return !every && d.id == o.args[1]; });
+    if (!every && p == all.end())
+        throw UsageError("unknown parameter: " + o.args[1]);
+    const int value = every ? 0 : parseDisplayValue(*p, o.args[2]);
+
+    const auto ports = WinMidiTransport::list();
+    const Proteus2000Driver driver(device, o.id);
+    SysexInbox inbox;
+    WinMidiTransport midi(choosePort(ports.inputs, o.in, "input"), choosePort(ports.outputs, o.out, "output"), inbox);
+    PacedSender sender(midi, device->messageGap);
+    const auto read = [&] {
+        auto r = fetchEditBuffer(driver, sender, inbox, Millis(o.timeoutMs));
+        if (!r.patch)
+            throw std::runtime_error(r.error);
+        return *r.patch;
+    };
+    const auto before = read();
+    auto wanted = before;
+    if (every)
+    {
+        for (const auto &d : all)
+        {
+            // Not to ROMs or contents that may not exist.
+            const int now = before.get(d);
+            const int limit = d.max > 1000 ? 1 : d.values.empty() ? d.max : d.values.back();
+            const int next = d.name.ends_with("ROM") ? now : now == limit ? d.valueOfLabel(0) : limit;
+            wanted.set(d, next);
+            sender.enqueue(driver.encodeParameterChange(wanted, d));
+        }
+        const auto after = read();
+        int wrong = 0;
+        for (const auto &d : all)
+            if (after.get(d) != wanted.get(d))
+            {
+                ++wrong;
+                std::cout << d.id << ": sent " << wanted.get(d) << ", is " << after.get(d) << "\n";
+            }
+        std::cout << all.size() << " parameters changed one by one, " << wrong << " not as sent\n";
+        for (auto &message : driver.encodeEditBuffer(before))
+            sender.enqueue(std::move(message));
+        const bool restored = differences(before, read()).empty();
+        std::cout << (restored ? "The preset is back as it was\n" : "Select the preset again on the synth\n");
+        return wrong == 0 && restored ? 0 : 1;
+    }
+    wanted.set(*p, value);
+    sender.enqueue(driver.encodeParameterChange(wanted, *p));
+    const auto after = read();
+    std::cout << before.name() << ": " << p->id << " was " << p->display(before.get(*p)) << ", is "
+              << p->display(after.get(*p)) << "\n";
+    const bool ok = differences(wanted, after).empty();
+    std::cout << (ok ? "Nothing else changed\n" : "NOT as expected:\n");
+    for (const auto &d : differences(wanted, after))
+        std::cout << "  " << d << "\n";
+    return ok ? 0 : 1;
+}
+
 // Prints the parameters of saved presets; with several files only what is not understood.
 int show(const Options &o)
 {
     if (o.args.size() < 2)
         throw UsageError("show needs FILE");
-    std::ifstream in(P2K_JSON);
-    const auto device =
-        std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(in)));
+    const auto device = loadDevice();
     for (std::size_t i = 1; i < o.args.size(); ++i)
     {
         Patch patch(device);
@@ -502,16 +573,9 @@ int listen(const Options &o)
         silent.data[at + 1] = kSilent >> 7 & 0x7F;
     }
 
-    const auto edit = [&](int id, int value) { s.send(p2k::parameterEdit(o.id, id, value)); };
     const auto setVolumes = [&](const std::vector<int> &values) {
         for (std::size_t layer = 0; layer < values.size(); ++layer)
-        {
-            edit(p2k::kPresetSelect, -1);
-            edit(p2k::kLayerSelect, static_cast<int>(layer));
-            if (s.read(p2k::kPresetSelect) != -1)
-                throw std::runtime_error("the synth did not select the edit buffer");
-            edit(kVolume, values[layer]);
-        }
+            s.send(p2k::editBufferEdit(o.id, static_cast<int>(layer), {kVolume, values[layer]}));
     };
     const auto sendPreset = [&](const D &preset) {
         for (const auto &m : p2k::encodeForEditBuffer(o.id, preset))
@@ -547,7 +611,7 @@ int listen(const Options &o)
     if (heard("then turned down with single changes"))
     {
         // Edisyn's way out: writing the ROM of the channel's preset, here with the value it has.
-        edit(kRomOfChannel, s.read(kRomOfChannel));
+        s.send(p2k::parameterEdit(o.id, kRomOfChannel, s.read(kRomOfChannel)));
         heard("after the extra message");
         setVolumes(all(kSilent + 1));
         heard("turned down again after it");
@@ -580,6 +644,8 @@ try
         return listen(o);
     if (command == "table")
         return table(o);
+    if (command == "edit" || command == "editall")
+        return edit(o, command == "editall");
     if (command == "show")
         return show(o);
     if (command == "send")

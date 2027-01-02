@@ -6,8 +6,7 @@
 #include <set>
 #include <sstream>
 
-#include "core/midi_session.hpp"
-#include "devices/proteus2000_protocol.hpp"
+#include "fake_proteus2000.hpp"
 
 using namespace synth;
 using namespace synth::p2k;
@@ -60,12 +59,111 @@ std::size_t offsetOf(int number, int layer)
     return 0;
 }
 
-void testDescription(const char *json, const char *ranges)
-{
-    std::ifstream in(json);
-    const auto device =
-        std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(in)));
+using Device = std::shared_ptr<const DeviceDescription>;
 
+void testDriver(const Device &device)
+{
+    SysexInbox inbox;
+    const Proteus2000Driver driver(device, 18, 2);
+    FakeProteus2000 synth(device, 18, 2, inbox);
+    PacedSender sender(synth, Millis(0));
+    const auto read = [&] { return fetchEditBuffer(driver, sender, inbox, Millis(300)); };
+    const auto send = [&](std::vector<Bytes> messages) {
+        for (auto &m : messages)
+            sender.enqueue(std::move(m));
+    };
+
+    // One message selects the edit buffer and the layer, then edits.
+    Patch wanted(device);
+    wanted.set("layer3.pan", -2);
+    CHECK((driver.encodeParameterChange(wanted, device->parameter("layer3.pan")) ==
+           Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 1, 6, 1, 7, 0x7F, 0x7F, 2, 7, 2, 0, 3, 11, 0x7E, 0x7F, 0xF7}));
+    CHECK((driver.encodeParameterChange(wanted, device->parameter("arp.status")) ==
+           Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 1, 4, 1, 7, 0x7F, 0x7F, 1, 8, 0, 0, 0xF7}));
+
+    // Every parameter: each edit must arrive where it belongs, and nowhere else.
+    auto before = read();
+    CHECK(before.patch && before.patch->name() == "usr:0" && before.dump.size() == 8);
+    wanted = *before.patch;
+    for (const auto &p : device->parameters)
+    {
+        const int value = p.values.empty() ? p.max : p.values.back();
+        wanted.set(p, wanted.get(p) == value ? p.min : value);
+        synth.send(driver.encodeParameterChange(wanted, p));
+    }
+    CHECK(differences(wanted, synth.patch).empty() && differences(wanted, synth.heard).empty());
+    CHECK(synth.editsOfStoredPresets == 0);
+
+    // A whole preset, then an edit that must be heard.
+    wanted.setName("sfx:Sent");
+    send(driver.encodeEditBuffer(wanted));
+    wanted.set("layer1.volume", -96);
+    sender.enqueue(driver.encodeParameterChange(wanted, device->parameter("layer1.volume")));
+    const auto after = read();
+    CHECK(after.patch && differences(wanted, *after.patch).empty() && differences(wanted, synth.heard).empty());
+
+    // Saved and loaded again, also as a dump with handshake.
+    Bytes file, closed;
+    for (auto m : after.dump)
+    {
+        file.insert(file.end(), m.begin(), m.end());
+        m[6] -= 2;
+        closed.insert(closed.end(), m.begin(), m.end());
+    }
+    file.insert(file.end(), closed.begin(), closed.end());
+    const auto makeDriver = [&](int id) { return std::make_unique<Proteus2000Driver>(device, id); };
+    const auto loaded = decodeVoicesFromAnyDevice(makeDriver, file);
+    CHECK(loaded.size() == 2 && differences(loaded[0], wanted).empty() && differences(loaded[1], wanted).empty());
+
+    // Stored presets, in user memory and ROM.
+    auto full = std::make_shared<const DeviceDescription>(
+        Proteus2000Driver::withBanks(*device, {512, {{FakeProteus2000::kRom, 1000, 1174}}}));
+    CHECK(device->banks.size() == 4 && full->banks.size() == 12);
+    CHECK(full->banks[4].id == "ROM 4:0" && full->banks[11].first == 896 && full->banks[11].size == 104);
+    full = std::make_shared<const DeviceDescription>(
+        Proteus2000Driver::withBanks(*device, {512, {{FakeProteus2000::kRom, 1024, 1174}}}));
+    const Proteus2000Driver selecting(full, 18, 2);
+    const auto select = [&](std::size_t bank, int number) {
+        return selectVoice(selecting, sender, inbox, bank, number, Millis(300));
+    };
+    auto r = select(1, 72);
+    CHECK(r.patch && r.patch->name() == "usr:200" && synth.heard.name() == "usr:200");
+    r = select(11, 127);
+    CHECK(r.patch && r.patch->name() == "rom:1023");
+
+    // Failures: the edit buffer is as before.
+    r = select(0, 5);
+    CHECK(!r.patch && r.error.find("no such preset") != std::string::npos && synth.patch.name() == "rom:1023");
+    synth.ignoresProgramChanges = true;
+    r = select(0, 0);
+    CHECK(!r.patch && r.error.find("channel 3") != std::string::npos && synth.patch.name() == "rom:1023");
+    synth.corrupt = true;
+    CHECK(read().error.find("checksum") != std::string::npos);
+    synth.corrupt = false;
+    synth.losesPacket = true;
+    CHECK(read().error.find("missing") != std::string::npos);
+    synth.losesPacket = false;
+    CHECK(read().patch);
+    synth.silent = true;
+    r = read();
+    CHECK(r.error == "timed out" && !r.incomplete);
+}
+
+// A preset with other sizes, as from a Proteus 2500, must not be taken for one of ours.
+void testOtherModel(const Device &device)
+{
+    PresetDump other;
+    other.counts = {56, 19, 16, 20, 4, 31, 3, 10, 42, 72};
+    other.data.assign(other.expectedSize(), 0);
+    const auto receiver = Proteus2000Driver(device, 0).makeReceiver();
+    DumpReceiver::Result last;
+    for (const auto &m : encodeForEditBuffer(0, other))
+        last = receiver->feed(m);
+    CHECK(!last.patch && last.error.find("another model") != std::string::npos);
+}
+
+void testDescription(const Device &device, const char *ranges)
+{
     std::map<int, std::pair<int, int>> reported;
     std::ifstream file(ranges);
     for (std::string line; std::getline(file, line);)
@@ -135,7 +233,12 @@ void testDescription(const char *json, const char *ranges)
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);
-    testDescription(argv[1], argv[2]);
+    std::ifstream in(argv[1]);
+    const auto device =
+        std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(in)));
+    testDescription(device, argv[2]);
+    testDriver(device);
+    testOtherModel(device);
 
     CHECK((identityRequest(18) == Bytes{0xF0, 0x7E, 18, 6, 1, 0xF7}));
     CHECK((configurationRequest(18) == Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 0x0A, 0xF7}));

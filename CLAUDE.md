@@ -38,8 +38,10 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Launch Control XL 3 as a controller: works with the real one and the real TX81Z.
 - Proteus 2000: `p2k_cli` reads identity, ROMs, presets and names from the real synth (over
   WIDI), changes single parameters of the edit buffer (layer 1's volume) and sends whole
-  presets to it, verified by read-back and by ear. The description (739 parameters) is done; there is no driver yet.
-- Missing: TX81Z performances (PCED/PMEM), JV and Proteus drivers.
+  presets to it, verified by read-back and by ear. The driver works there for reading, sending and editing: all 739
+  parameters changed one by one (`p2k_cli editall`). Selecting stored presets is tested only
+  against the simulated synth. The window does not know this synth yet.
+- Missing: TX81Z performances (PCED/PMEM), JV drivers.
 
 ## Build and test
 
@@ -76,7 +78,8 @@ depend only on `core`.
   - `yamaha4op_driver.hpp`: TX81Z protocol (VCED + ACED, VMEM, voice selection)
   - `tx81z.json`: parameters, banks and preset names (all 128 as read
     from the real synth; the manual misspells some); operators use a template with instances
-  - `proteus2000_protocol.hpp`: requests to a Proteus 2000 and its replies; not a SynthDriver yet
+  - `proteus2000_protocol.hpp`: messages of the Proteus 2000; `proteus2000_driver.hpp`: the
+    SynthDriver. It never writes to stored presets
   - `proteus2000.json`: a preset as one block of 1494 bytes, the order of the dump. `number` is
     the synth's parameter id. Lists with gaps are in `tables`, patchcords use `repeat`
   - `yamaha4op_fm.hpp`: algorithms, frequencies and waveforms, for drawing and display
@@ -84,8 +87,8 @@ depend only on `core`.
 - `src/midi/winmm_backend.hpp`: `midi_ports.hpp` implemented with libremidi
   (input) and WinMM directly (output)
 - `src/cli/`: `tx81z_cli` (list, params, voices, get, select, bank, init, write, set,
-  send) and `p2k_cli` (list, info, preset, names, value, table, set, stream,
-  listen, show, send; never changes stored presets);
+  send) and `p2k_cli` (list, info, preset, names, value, table, set, edit,
+  editall, stream, listen, show, send; never changes stored presets);
   Windows only
 - `src/ui/`: Qt UI. MainWindow builds the controls from the description (`page` =
   tab, `group` = box), PatchEditor holds the patch and undo stack, MidiWorker does
@@ -96,7 +99,7 @@ depend only on `core`.
   with the driver `yamaha4op`: one operator at a time, algorithm and envelope drawn. Parameters it
   does not show, and those of other synths, get generated pages. VoiceLibrary keeps the library in SQLite through Qt Sql
   (`library.sqlite` in the user's application data folder).
-- `tests/`: need no hardware; `fake_tx81z.hpp` is a simulated synth
+- `tests/`: need no hardware; `fake_tx81z.hpp` and `fake_proteus2000.hpp` are simulated synths
 
 ## Design decisions
 
@@ -220,7 +223,15 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
   envelope's repeat) and that cords are numbered from 0. LFO, glide and filter frequencies are
   shown as raw numbers; the specification has formulas for glide and filter.
 - Edits go to the preset that parameter 897 selects (-1: edit buffer) and the layer in 898 (0-3).
-  Read 897 back before editing, so that a stored preset is never changed by mistake.
+  The driver puts both and the edit in one message, so that an edit cannot reach a stored preset
+  or the wrong layer.
+- Values change others, in the synth: a new effect algorithm loads settings of the effect (the
+  driver sends the patch's own along). A low limit (key, velocity, realtime, arpeggiator, links)
+  above the high one pushes it up, and the other way round; a fade is cut to high - low. The
+  window must do the same to its patch; not written yet. Effect B's delay stays 0 with some
+  algorithms.
+- The device id (0-126) is not the MIDI channel: a connection needs both. Banks depend on the
+  installed ROMs: `Proteus2000Driver::withBanks`.
 - The synth reports each parameter's range and default (command 04). Several ranges in the
   specification are wrong.
 - Single edits arrive without errors every 5 ms for 2 s and every 10 ms for 20 s (volume only).

@@ -1,0 +1,167 @@
+// fake_proteus2000.hpp - simulated Proteus 2000 for tests.
+#pragma once
+
+#include "core/midi_session.hpp"
+#include "devices/proteus2000_driver.hpp"
+
+namespace synth {
+
+// Behaves as seen on a real one (see CLAUDE.md): after a whole preset has arrived, edits are
+// stored but not heard until the edit buffer is selected again.
+struct FakeProteus2000 : MidiTransport {
+    static constexpr int kRom = 4;
+
+    Patch patch; // the edit buffer
+    Patch heard;
+    SysexInbox &inbox;
+    std::map<std::pair<int, int>, Patch> stored; // by ROM and number
+    int presetSelect = 0, layerSelect = 0;       // where edits go; as unhelpful as possible at first
+    int editsOfStoredPresets = 0;
+    bool silent = false, corrupt = false, losesPacket = false, ignoresProgramChanges = false;
+
+    FakeProteus2000(std::shared_ptr<const DeviceDescription> d, int deviceId, int channel, SysexInbox &i)
+        : patch(d), heard(d), inbox(i), device_(d), driver_(d, 0), id_(deviceId), channel_(channel)
+    {
+        for (const auto &[rom, number] : {std::pair{0, 0}, {0, 200}, {kRom, 0}, {kRom, 1023}})
+        {
+            Patch p(d);
+            p.setName((rom ? "rom:" : "usr:") + std::to_string(number));
+            p.set("layer1.instrumentRom", kRom);
+            stored.emplace(std::pair{rom, number}, p);
+        }
+        patch = heard = stored.at({0, 0});
+    }
+
+    void send(std::span<const std::uint8_t> m) override
+    {
+        if (silent)
+            return;
+        if (m[0] == (0xB0 | channel_) && m[1] == 0)
+            rom_ = m[2];
+        else if (m[0] == (0xB0 | channel_) && m[1] == 32)
+            bank_ = m[2];
+        else if (m[0] == (0xC0 | channel_) && !ignoresProgramChanges)
+        {
+            if (const auto it = stored.find({rom_, 128 * bank_ + m[1]}); it != stored.end())
+                patch = heard = it->second;
+        }
+        if (m[0] != 0xF0 || m[1] != 0x18 || m[3] != id_)
+            return;
+        switch (m[5])
+        {
+        case 0x01:
+            require(m.size() == 8u + 2 * m[6] && m[6] % 2 == 0);
+            for (std::size_t at = 7; at + 4 < m.size(); at += 4)
+                edit(p2k::word(m, at), p2k::signedWord(m, at + 2));
+            break;
+        case 0x0C:
+            if (const auto it = stored.find({p2k::word(m, 9), p2k::word(m, 7)}); it != stored.end() && m[6] == 1)
+            {
+                Bytes reply{0xF0, 0x18, 0x0F, static_cast<std::uint8_t>(id_), 0x55, 0x0B};
+                reply.insert(reply.end(), m.begin() + 6, m.begin() + 11);
+                const auto &data = it->second.block("preset");
+                reply.insert(reply.end(), data.begin(), data.begin() + 16);
+                reply.push_back(0xF7);
+                answer(reply);
+            }
+            else
+                answer(p2k::message(id_, {0x70}, {0x0C, m[6]}));
+            break;
+        case 0x10:
+            if (auto r = receiver_->feed(m); r.patch)
+            {
+                require(number_ == p2k::kEditBuffer);
+                patch = heard = *r.patch;
+                editsHeard_ = false;
+            }
+            else if (m[6] == 0x03)
+                number_ = p2k::word(m, 7);
+            break;
+        case 0x11:
+            dump(p2k::word(m, 7), p2k::word(m, 9));
+            break;
+        default:
+            break;
+        }
+    }
+
+private:
+    std::shared_ptr<const DeviceDescription> device_;
+    Proteus2000Driver driver_;
+    std::unique_ptr<DumpReceiver> receiver_ = driver_.makeReceiver();
+    int id_, channel_;
+    int rom_ = 0, bank_ = 0, number_ = 0;
+    bool editsHeard_ = true;
+
+    static void require(bool ok)
+    {
+        if (!ok)
+            throw std::logic_error("the simulated synth got a message it does not understand");
+    }
+
+    // In small pieces with active sensing in between.
+    void answer(const Bytes &m)
+    {
+        for (std::size_t i = 0; i < m.size(); i += 20)
+        {
+            inbox.push(std::span(m).subspan(i, std::min<std::size_t>(20, m.size() - i)));
+            inbox.push(Bytes{0xFE});
+        }
+    }
+
+    void edit(int number, int value)
+    {
+        if (number == p2k::kPresetSelect)
+        {
+            presetSelect = value;
+            editsHeard_ = editsHeard_ || value == -1;
+            return;
+        }
+        if (number == p2k::kLayerSelect)
+        {
+            layerSelect = value;
+            return;
+        }
+        if (presetSelect != -1)
+        {
+            ++editsOfStoredPresets;
+            return;
+        }
+        // A new algorithm comes with its own settings.
+        for (const int setting : {1154, 1155})
+            if (number == 1153)
+                edit(setting, 64);
+        for (const int setting : {1161, 1162})
+            if (number == 1160)
+                edit(setting, 9);
+        for (const auto &p : device_->parameters)
+            if (p.number == number &&
+                (number < 1409 || p.id.starts_with("layer" + std::to_string(layerSelect + 1) + ".")))
+            {
+                patch.set(p, value);
+                if (editsHeard_)
+                    heard.set(p, value);
+            }
+    }
+
+    void dump(int number, int rom)
+    {
+        const Patch *p = number == p2k::kEditBuffer ? &patch : nullptr;
+        if (const auto it = stored.find({rom, number}); it != stored.end())
+            p = &it->second;
+        if (!p)
+        {
+            answer(p2k::message(id_, {0x70}, {0x11, 0x04}));
+            return;
+        }
+        auto messages = driver_.encodeEditBuffer(*p);
+        if (corrupt)
+            messages[1][10] ^= 1; // in the name; the checksum of an empty part is 7F, "ignore"
+        if (losesPacket)
+            messages.erase(messages.begin() + 4);
+        for (const auto &m : messages)
+            answer(m);
+    }
+};
+
+} // namespace synth

@@ -97,6 +97,8 @@ struct BankDef {
     std::string name; // UI label
     int size = 0;
     std::vector<std::string> voices; // names of fixed voices; empty if they can change
+    int rom = 0;                     // for synths with sound ROMs: which one, 0 is user memory
+    int first = 0;                   // number of the first voice within that memory
 };
 
 struct NameField {
@@ -130,7 +132,8 @@ public:
         for (const auto &b : j.at("blocks"))
             d.blocks.push_back({b.at("id"), b.at("size")});
         for (const auto &b : j.value("banks", nlohmann::json::array()))
-            d.banks.push_back({b.at("id"), b.at("name"), b.at("size"), b.value("voices", std::vector<std::string>{})});
+            d.banks.push_back({b.at("id"), b.at("name"), b.at("size"), b.value("voices", std::vector<std::string>{}),
+                               b.value("rom", 0), b.value("first", 0)});
         const auto &n = j.at("patchName");
         d.patchName = {n.at("block"), n.at("offset"), n.at("length")};
 
