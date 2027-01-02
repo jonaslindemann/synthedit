@@ -18,7 +18,7 @@ struct FakeProteus2000 : MidiTransport {
     int presetSelect = 0, layerSelect = 0;       // where edits go; as unhelpful as possible at first
     int editsOfStoredPresets = 0;
     bool loadsLate = false; // settings of a new effect algorithm arrive after the edits with it
-    bool silent = false, corrupt = false, losesPacket = false, ignoresProgramChanges = false;
+    bool silent = false, corrupt = false, losesPacket = false, ignoresSelection = false;
 
     FakeProteus2000(std::shared_ptr<const DeviceDescription> d, int deviceId, int channel, SysexInbox &i)
         : patch(d), heard(d), inbox(i), device_(d), driver_(d, 0), id_(deviceId), channel_(channel)
@@ -42,15 +42,6 @@ struct FakeProteus2000 : MidiTransport {
             return;
         if (late_ && Clock::now() >= lateAt_)
             loadSettings(std::exchange(late_, 0));
-        if (m[0] == (0xB0 | channel_) && m[1] == 0)
-            rom_ = m[2];
-        else if (m[0] == (0xB0 | channel_) && m[1] == 32)
-            bank_ = m[2];
-        else if (m[0] == (0xC0 | channel_) && !ignoresProgramChanges)
-        {
-            if (const auto it = stored.find({rom_, 128 * bank_ + m[1]}); it != stored.end())
-                patch = heard = it->second;
-        }
         if (m[0] != 0xF0 || m[1] != 0x18 || m[3] != id_)
             return;
         switch (m[5])
@@ -59,6 +50,14 @@ struct FakeProteus2000 : MidiTransport {
             require(m.size() == 8u + 2 * m[6] && m[6] % 2 == 0);
             for (std::size_t at = 7; at + 4 < m.size(); at += 4)
                 edit(p2k::word(m, at), p2k::signedWord(m, at + 2));
+            rom_ = 0; // only for the preset in the same message
+            break;
+        case 0x02:
+            if (p2k::word(m, 7) == p2k::kChannelPreset)
+                answer(p2k::message(id_, {0x01, 0x02}, {p2k::kChannelPreset, presets_[channelSelect_]}));
+            break;
+        case 0x0A:
+            answer(p2k::message(id_, {0x09, 0x02, 0, 4, 1, 6}, {kRom, 1024, 1174})); // 512 user presets
             break;
         case 0x0C:
             if (const auto it = stored.find({p2k::word(m, 9), p2k::word(m, 7)}); it != stored.end() && m[6] == 1)
@@ -96,7 +95,8 @@ private:
     Proteus2000Driver driver_;
     std::unique_ptr<DumpReceiver> receiver_ = driver_.makeReceiver();
     int id_, channel_;
-    int rom_ = 0, bank_ = 0, number_ = 0;
+    int rom_ = 0, number_ = 0, channelSelect_ = 0;
+    std::array<int, 16> presets_{};
     bool editsHeard_ = true;
     int late_ = 0;
     Clock::time_point lateAt_{};
@@ -119,6 +119,25 @@ private:
 
     void edit(int number, int value)
     {
+        if (number == p2k::kChannelSelect)
+        {
+            channelSelect_ = value;
+            return;
+        }
+        if (number == p2k::kChannelRom)
+        {
+            rom_ = value;
+            return;
+        }
+        if (number == p2k::kChannelPreset)
+        {
+            if (ignoresSelection)
+                return;
+            presets_[channelSelect_] = value;
+            if (const auto it = stored.find({rom_, value}); it != stored.end() && channelSelect_ == channel_)
+                patch = heard = it->second;
+            return;
+        }
         if (number == p2k::kPresetSelect)
         {
             presetSelect = value;

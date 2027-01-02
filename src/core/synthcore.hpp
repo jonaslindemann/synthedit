@@ -99,6 +99,23 @@ struct BankDef {
     std::vector<std::string> voices; // names of fixed voices; empty if they can change
     int rom = 0;                     // for synths with sound ROMs: which one, 0 is user memory
     int first = 0;                   // number of the first voice within that memory
+    bool fromZero = false;           // the synth shows 000-127, not 01-32
+
+    static BankDef fromJson(const nlohmann::json &j)
+    {
+        return {j.at("id"),
+                j.at("name"),
+                j.at("size"),
+                j.value("voices", std::vector<std::string>{}),
+                j.value("rom", 0),
+                j.value("first", 0),
+                j.value("fromZero", false)};
+    }
+    nlohmann::json toJson() const
+    {
+        return {{"id", id},   {"name", name},   {"size", size},        {"voices", voices},
+                {"rom", rom}, {"first", first}, {"fromZero", fromZero}};
+    }
 };
 
 struct NameField {
@@ -134,8 +151,7 @@ public:
         for (const auto &b : j.at("blocks"))
             d.blocks.push_back({b.at("id"), b.at("size")});
         for (const auto &b : j.value("banks", nlohmann::json::array()))
-            d.banks.push_back({b.at("id"), b.at("name"), b.at("size"), b.value("voices", std::vector<std::string>{}),
-                               b.value("rom", 0), b.value("first", 0)});
+            d.banks.push_back(BankDef::fromJson(b));
         const auto &n = j.at("patchName");
         d.patchName = {n.at("block"), n.at("offset"), n.at("length")};
 
@@ -475,7 +491,29 @@ public:
         return patch;
     }
     // current: the edit buffer, which the selected voice will replace.
-    virtual std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, std::size_t bank, int number) const = 0;
+    // number: from 0 within the bank.
+    virtual std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, const BankDef &bank, int number) const = 0;
+
+    // For synths whose banks and names have to be asked for, one by one. Empty: they are in the
+    // description.
+    virtual Bytes requestBanks() const
+    {
+        return {};
+    }
+    virtual std::optional<std::vector<BankDef>> parseBanks(std::span<const std::uint8_t>) const
+    {
+        return std::nullopt;
+    }
+    virtual Bytes requestVoiceName(const BankDef &, int /*number*/) const
+    {
+        return {};
+    }
+    // Nothing if the message is not the answer.
+    virtual std::optional<std::string> parseVoiceName(std::span<const std::uint8_t>, const BankDef &,
+                                                      int /*number*/) const
+    {
+        return std::nullopt;
+    }
 };
 
 // Maps the JSON "driver" key to a C++ protocol implementation.
@@ -502,6 +540,13 @@ private:
 };
 
 // ------------------------------------------------------------------ Transport
+
+// A WIDI adapter holds back a 5-byte SysEx until more data follows; at 15 bytes it does not. So
+// push short requests with this one, which every synth ignores (7D: non-commercial).
+inline Bytes filler()
+{
+    return {0xF0, 0x7D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xF7};
+}
 
 // Implement with RtMidi/libremidi. Deliver only complete SysEx messages, and
 // post received data to the owning thread (e.g. a queued Qt signal).

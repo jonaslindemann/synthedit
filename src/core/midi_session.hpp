@@ -123,17 +123,8 @@ inline FetchResult fetchDump(std::vector<Bytes> requests, DumpReceiver &receiver
         if (!sender.pump(Clock::now()))
             inbox.waitPop(Millis(1));
     inbox.clear();
-    // A WIDI adapter holds back a 5-byte request until more data follows; at 15 bytes
-    // it does not. So push with a SysEx that every synth ignores (7D: non-commercial).
-    constexpr std::size_t kNotHeldBack = 15;
-    if (requests.back().size() < kNotHeldBack)
-    {
-        Bytes filler(kNotHeldBack, 0);
-        filler.front() = 0xF0;
-        filler[1] = 0x7D;
-        filler.back() = 0xF7;
-        requests.push_back(std::move(filler));
-    }
+    if (requests.back().size() < filler().size())
+        requests.push_back(filler());
     for (auto &m : requests)
         sender.enqueue(std::move(m));
 
@@ -170,6 +161,31 @@ inline FetchResult fetchDump(std::vector<Bytes> requests, DumpReceiver &receiver
     r.error = "timed out";
     r.incomplete = !r.dump.empty() || inbox.receiving();
     return r;
+}
+
+// Sends a request and waits until parse returns something for a message that arrives; nothing
+// if none does. Messages already queued in the sender go out first.
+template <typename Parse>
+auto ask(Bytes request, const Parse &parse, PacedSender &sender, SysexInbox &inbox, Millis timeout)
+    -> decltype(parse(std::span<const std::uint8_t>{}))
+{
+    while (sender.pending() > 0)
+        if (!sender.pump(Clock::now()))
+            inbox.waitPop(Millis(1));
+    inbox.clear();
+    sender.enqueue(std::move(request));
+    sender.enqueue(filler());
+    auto start = Clock::now();
+    while (Clock::now() < std::max(start, inbox.lastData()) + timeout)
+    {
+        sender.pump(Clock::now());
+        if (sender.pending() > 0)
+            start = Clock::now();
+        if (const auto m = inbox.waitPop(Millis(2)))
+            if (auto found = parse(std::span<const std::uint8_t>(*m)))
+                return found;
+    }
+    return std::nullopt;
 }
 
 inline FetchResult fetchEditBuffer(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox, Millis timeout)
@@ -225,7 +241,7 @@ inline std::vector<Patch> filledWithFirst(const std::vector<Patch> &bank)
 
 // Loads a stored voice into the edit buffer and reads it. If that fails, the edit
 // buffer and the synth's settings are put back as they were.
-inline FetchResult selectVoice(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox, std::size_t bank,
+inline FetchResult selectVoice(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox, const BankDef &bank,
                                int number, Millis timeout)
 {
     auto before = fetchEditBuffer(driver, sender, inbox, timeout);

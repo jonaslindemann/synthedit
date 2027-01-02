@@ -204,7 +204,7 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
     connect(worker_, &MidiWorker::voiceRead, this,
             [this](const std::shared_ptr<Patch> &patch) { onVoiceRead(*patch); });
     connect(worker_, &MidiWorker::voiceSelected, this, [this](const std::shared_ptr<Patch> &patch) {
-        const auto from = place(QString::fromStdString(device_->banks[presetBank()].id), presetList_->currentRow());
+        const auto from = presetPlace(presetBanks_[presetBank()], presetList_->currentRow());
         if (!std::exchange(loadingInto_, false))
         {
             showVoice(*patch, tr("Loaded voice %1.").arg(from));
@@ -271,6 +271,43 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
             });
     connect(worker_, &MidiWorker::bankInterrupted, this, [this] { bankInterrupted_ = true; });
     connect(worker_, &MidiWorker::failed, this, &MainWindow::showFailure);
+    connect(worker_, &MidiWorker::connected, this, [this] {
+        // This synth need not have the window's voice.
+        if (live_)
+            setState(busy_, false);
+    });
+    connect(worker_, &MidiWorker::banksRead, this, [this](const std::shared_ptr<std::vector<BankDef>> &banks) {
+        for (auto &bank : *banks)
+            for (const auto &old : presetBanks_)
+                if (old.id == bank.id && old.size == bank.size)
+                    bank.voices = old.voices;
+        showPresetBanks(std::move(*banks));
+        readMissingNames();
+    });
+    connect(worker_, &MidiWorker::nameRead, this, [this](const QString &id, int number, const QString &name) {
+        for (auto &bank : presetBanks_)
+            if (bank.id == id.toStdString() && number < bank.size)
+            {
+                bank.voices.resize(static_cast<std::size_t>(bank.size));
+                // Not empty, which would mean that it has not been read.
+                bank.voices[static_cast<std::size_t>(number)] = (name.isEmpty() ? tr("(no name)") : name).toStdString();
+                if (&bank == &presetBanks_[presetBank()])
+                    presetList_->item(number)->setText(presetText(bank, number));
+            }
+    });
+    connect(worker_, &MidiWorker::namesRead, this, [this] {
+        readingNames_ = false;
+        updatePresetTab();
+        if (!busy_)
+            message_->show(tr("Read the preset names. They are kept for the next time."));
+        savePresetNames();
+    });
+    connect(worker_, &MidiWorker::namesFailed, this, [this](const QString &message) {
+        readingNames_ = false;
+        updatePresetTab();
+        if (!message.isEmpty())
+            message_->showProblem(message);
+    });
     thread_.start();
 
     refreshPorts();
@@ -522,9 +559,9 @@ void MainWindow::buildVoicesPanel()
     voicesTabs_->addTab(bankTab_, tr("Bank"));
     voicesTabs_->addTab(presetTab_, tr("Presets"));
     voicesTabs_->addTab(libraryTab_, tr("Library"));
-    voicesTabs_->setTabVisible(voicesTabs_->indexOf(presetTab_), presetBank_->count() > 0);
+    voicesTabs_->setTabVisible(voicesTabs_->indexOf(presetTab_), presetBank_->count() > 0 || asksForNames_);
     voicesTabs_->setTabEnabled(voicesTabs_->indexOf(libraryTab_), false); // until there is one
-    if (presetBank_->count() > 0)
+    if (presetBank_->count() > 0 || asksForNames_)
         voicesTabs_->setCurrentWidget(presetTab_); // these can be played without reading anything first
 
     voicesPanel_ = new QDockWidget(tr("Voices"));
@@ -615,7 +652,7 @@ void MainWindow::showBankMenu(const QPoint &position)
     menu->popup(bankList_->viewport()->mapToGlobal(position));
 }
 
-// Banks that the synth cannot send: their voices are loaded one by one. Only those with known names.
+// Banks that the synth cannot send: their voices are loaded one by one.
 QWidget *MainWindow::buildPresetTab()
 {
     auto *content = new QWidget;
@@ -628,22 +665,26 @@ QWidget *MainWindow::buildPresetTab()
     presetList_->setObjectName("presets");
     presetList_->setAccessibleName(tr("Presets"));
     layout->addWidget(presetList_);
-    connect(presetBank_, &QComboBox::currentIndexChanged, this, [this] {
-        const auto &bank = device_->banks[presetBank()];
-        presetList_->clear();
-        for (int i = 0; i < bank.size; ++i)
-        {
-            auto text = place(QString::fromStdString(bank.id), i);
-            if (static_cast<std::size_t>(i) < bank.voices.size())
-                text += "  " + QString::fromStdString(bank.voices[static_cast<std::size_t>(i)]);
-            presetList_->addItem(text);
-        }
-    });
+    readNames_ = new QPushButton(tr("Read preset names"));
+    readNames_->setObjectName("readNames");
+    layout->addWidget(readNames_);
+    connect(readNames_, &QPushButton::clicked, this, [this] { readPresetNames(false); });
     const auto driver = makeDriver_(0, 0);
-    for (std::size_t i = 0; i < device_->banks.size(); ++i)
-        if (driver->requestBank(i).empty() && !device_->banks[i].voices.empty())
-            presetBank_->addItem(tr("Bank %1").arg(QString::fromStdString(device_->banks[i].name)),
-                                 static_cast<int>(i));
+    asksForNames_ = !driver->requestBanks().empty();
+    readNamesAgain_->setVisible(asksForNames_);
+    connect(presetBank_, &QComboBox::currentIndexChanged, this, &MainWindow::showPresets);
+    // By the user, not at the start of the program.
+    connect(presetBank_, &QComboBox::activated, this, [this] {
+        const auto c = connection();
+        if (asksForNames_ && namesMissing() && !c.in.empty() && !c.out.empty())
+            readMissingNames();
+    });
+    std::vector<BankDef> banks;
+    if (!asksForNames_)
+        for (std::size_t i = 0; i < device_->banks.size(); ++i)
+            if (driver->requestBank(i).empty())
+                banks.push_back(device_->banks[i]);
+    showPresetBanks(std::move(banks));
     connect(presetList_, &QListWidget::itemClicked, this, &MainWindow::loadPreset);
     connect(presetList_, &QListWidget::itemActivated, this, &MainWindow::loadPreset); // Enter
     presetList_->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -670,7 +711,122 @@ void MainWindow::showPresetMenu(const QPoint &position)
 
 std::size_t MainWindow::presetBank() const
 {
-    return static_cast<std::size_t>(presetBank_->currentData().toInt());
+    return static_cast<std::size_t>(presetBank_->currentIndex());
+}
+
+void MainWindow::showPresetBanks(std::vector<BankDef> banks)
+{
+    const auto current = presetBank_->currentText();
+    presetBanks_ = std::move(banks);
+    {
+        const QSignalBlocker block(presetBank_);
+        presetBank_->clear();
+        for (const auto &bank : presetBanks_)
+        {
+            const auto name = QString::fromStdString(bank.name);
+            presetBank_->addItem(asksForNames_ ? name : tr("Bank %1").arg(name));
+        }
+        presetBank_->setCurrentIndex(presetBanks_.empty() ? -1 : std::max(0, presetBank_->findText(current)));
+    }
+    showPresets();
+}
+
+void MainWindow::showPresets()
+{
+    presetList_->clear();
+    if (presetBank_->currentIndex() >= 0)
+        for (int i = 0; i < presetBanks_[presetBank()].size; ++i)
+            presetList_->addItem(presetText(presetBanks_[presetBank()], i));
+    updatePresetTab();
+}
+
+QString MainWindow::presetText(const BankDef &bank, int row) const
+{
+    const auto i = static_cast<std::size_t>(row);
+    return (bank.fromZero ? QString("%1").arg(row, 3, 10, QChar('0')) : place(QString::fromStdString(bank.id), row)) +
+           (i < bank.voices.size() ? "  " + QString::fromStdString(bank.voices[i]) : QString());
+}
+
+QString MainWindow::presetPlace(const BankDef &bank, int row) const
+{
+    return bank.fromZero ? QString("%1, %2").arg(QString::fromStdString(bank.name)).arg(row, 3, 10, QChar('0'))
+                         : place(QString::fromStdString(bank.id), row);
+}
+
+// In the bank that is shown; or the banks are not known either.
+bool MainWindow::namesMissing() const
+{
+    if (!asksForNames_)
+        return false;
+    if (presetBank_->currentIndex() < 0)
+        return true;
+    const auto &bank = presetBanks_[presetBank()];
+    return static_cast<int>(bank.voices.size()) < bank.size ||
+           std::any_of(bank.voices.begin(), bank.voices.end(), [](const auto &name) { return name.empty(); });
+}
+
+void MainWindow::updatePresetTab()
+{
+    presetBank_->setVisible(!presetBanks_.empty());
+    readNames_->setVisible(namesMissing() && !readingNames_);
+    readNamesAgain_->setEnabled(!busy_ && !readingNames_);
+}
+
+// again: because they may have changed in the synth.
+void MainWindow::readPresetNames(bool again)
+{
+    if (!checkPorts())
+        return;
+    showTab(presetTab_);
+    if (!again && !presetBanks_.empty())
+        return readMissingNames();
+    if (presetBank_->currentIndex() >= 0)
+        presetBanks_[presetBank()].voices.clear();
+    readingNames_ = true;
+    showPresets();
+    message_->show(tr("Reading the preset names..."));
+    QMetaObject::invokeMethod(worker_, [w = worker_, c = connection()] { w->readBanks(c); });
+}
+
+void MainWindow::readMissingNames()
+{
+    readingNames_ = true;
+    updatePresetTab();
+    message_->show(tr("Reading the preset names..."));
+    QMetaObject::invokeMethod(
+        worker_, [w = worker_, c = connection(), bank = presetBanks_[presetBank()]] { w->readNames(c, bank); });
+}
+
+void MainWindow::openPresetNames(const QString &path)
+{
+    if (!asksForNames_)
+        return;
+    namesPath_ = path;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return; // none yet
+    try
+    {
+        std::vector<BankDef> banks;
+        for (const auto &bank : nlohmann::json::parse(file.readAll().toStdString()))
+            banks.push_back(BankDef::fromJson(bank));
+        showPresetBanks(std::move(banks));
+    } catch (const std::exception &)
+    {
+        // Damaged. They can be read from the synth again.
+    }
+}
+
+void MainWindow::savePresetNames()
+{
+    if (namesPath_.isEmpty())
+        return;
+    auto banks = nlohmann::json::array();
+    for (const auto &bank : presetBanks_)
+        banks.push_back(bank.toJson());
+    if (const auto error = writeFile(namesPath_, QByteArray::fromStdString(banks.dump(1))); !error.isEmpty())
+        message_->showProblem(
+            tr("Cannot save the preset names in %1: %2").arg(QDir::toNativeSeparators(namesPath_), error));
 }
 
 // The bank that the synth can send and receive, if any.
@@ -1211,7 +1367,7 @@ void MainWindow::loadSettings(const QSettings &settings)
         deviceId_->setValue(midi("deviceId").toInt());
     if (controllerOn_)
         controllerOn_->setChecked(settings.value("midi/launchControlXl3", false).toBool());
-    if (const int i = presetBank_->findData(settings.value("voice/bank").toInt()); i >= 0)
+    if (const int i = presetBank_->findText(midi("presetBank").toString()); i >= 0)
         presetBank_->setCurrentIndex(i);
     directory_ = settings.value("files/directory", directory_).toString();
     voicesPanel_->setVisible(settings.value("voices/visible", true).toBool());
@@ -1235,7 +1391,7 @@ void MainWindow::saveSettings(QSettings &settings) const
     if (controllerOn_)
         settings.setValue("midi/launchControlXl3", controllerOn_->isChecked());
     if (presetBank_->count() > 0)
-        settings.setValue("voice/bank", presetBank_->currentData());
+        settings.setValue(QString::fromStdString(device_->id) + "/presetBank", presetBank_->currentText());
     settings.setValue("files/directory", directory_);
     settings.setValue("voices/visible", !voicesPanel_->isHidden());
     settings.setValue("keyboard/octave", octave_->value());
@@ -1305,6 +1461,9 @@ void MainWindow::buildMenus()
         synth, tr("&Read bank from synth"), "readBank", [this] { readBank(); },
         tr("Reads all voices stored in the synth"));
     writeBank_ = add(synth, tr("&Write bank to synth"), "writeBank", [this] { writeBankToSynth(); });
+    readNamesAgain_ = add(
+        synth, tr("Read preset &names again"), "readNamesAgain", [this] { readPresetNames(true); },
+        tr("For the bank that is shown, in case they have changed in the synth"));
     initBank_ = add(
         synth, tr("&Initialize bank..."), "initBank", [this] { initializeBank(); },
         tr("Replaces all voices of the bank on the synth with the first one"));
@@ -1420,7 +1579,7 @@ void MainWindow::requestPreset()
 {
     setState(true, live_);
     message_->show(tr("Loading the voice..."));
-    QMetaObject::invokeMethod(worker_, [w = worker_, c = connection(), bank = presetBank(),
+    QMetaObject::invokeMethod(worker_, [w = worker_, c = connection(), bank = presetBanks_[presetBank()],
                                         number = presetList_->currentRow()] { w->selectVoice(c, bank, number); });
 }
 
@@ -1613,6 +1772,7 @@ void MainWindow::setState(bool busy, bool live)
     updateMidiButton();
     updateLibraryButtons();
     updateBankPanel();
+    updatePresetTab();
     save_->setEnabled(voice);
     saveAs_->setEnabled(voice);
     menuBar()->setEnabled(!locked);

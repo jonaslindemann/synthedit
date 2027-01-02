@@ -71,12 +71,36 @@ inline Bytes presetRequest(int deviceId, int number, int romId)
 }
 
 // Parameters that say what the other parameter ids refer to.
-constexpr int kPresetSelect = 897; // -1: the edit buffer. Otherwise edits go to a stored preset!
-constexpr int kLayerSelect = 898;  // 0-3, -1: all layers
+constexpr int kPresetSelect = 897;  // -1: the edit buffer. Otherwise edits go to a stored preset!
+constexpr int kLayerSelect = 898;   // 0-3, -1: all layers
+constexpr int kChannelSelect = 129; // 0-15, for the next two
+constexpr int kChannelPreset = 130;
+constexpr int kChannelRom = 138; // always read as 0
 
 inline Bytes parameterEdit(int deviceId, int id, int value)
 {
     return message(deviceId, {0x01, 0x02}, {id, value});
+}
+
+// Given as id, value, id, value...
+inline Bytes parameterEdits(int deviceId, const std::vector<int> &words)
+{
+    auto m = message(deviceId, {0x01, static_cast<int>(words.size())});
+    m.pop_back();
+    for (const int w : words)
+    {
+        m.push_back(w & 0x7F);
+        m.push_back(w >> 7 & 0x7F);
+    }
+    m.push_back(0xF7);
+    return m;
+}
+
+// Makes a stored preset the current one of a channel. All of it must be in one message: a ROM
+// sent separately is forgotten.
+inline Bytes presetSelection(int deviceId, int channel, int rom, int number)
+{
+    return parameterEdits(deviceId, {kChannelSelect, channel, kChannelRom, rom, kChannelPreset, number});
 }
 
 // Changes parameters of the edit buffer, given as id, value, id, value...; layer: 0-3, or -1 for
@@ -89,15 +113,7 @@ inline Bytes editBufferEdit(int deviceId, int layer, const std::vector<int> &edi
     if (layer >= 0)
         words.insert(words.end(), {kLayerSelect, layer});
     words.insert(words.end(), edits.begin(), edits.end());
-    auto m = message(deviceId, {0x01, static_cast<int>(words.size())});
-    m.pop_back();
-    for (const int w : words)
-    {
-        m.push_back(w & 0x7F);
-        m.push_back(w >> 7 & 0x7F);
-    }
-    m.push_back(0xF7);
-    return m;
+    return parameterEdits(deviceId, words);
 }
 
 inline Bytes parameterRequest(int deviceId, int id)

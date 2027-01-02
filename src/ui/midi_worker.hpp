@@ -22,7 +22,12 @@ public:
     // Opens the ports if the connection changed, then reads the edit buffer.
     void readVoice(const Connection &connection);
     // Same, but first loads a stored voice into the edit buffer.
-    void selectVoice(const Connection &connection, std::size_t bank, int number);
+    void selectVoice(const Connection &connection, const synth::BankDef &bank, int number);
+    // For synths that have to be asked for their banks and the names of the voices in them. Names
+    // arrive one at a time, and other requests are served in between. Asking for another bank ends
+    // the first one.
+    void readBanks(const Connection &connection);
+    void readNames(const Connection &connection, const synth::BankDef &bank);
     // Reads all voices of a bank; the edit buffer is not touched.
     void readBank(const Connection &connection, std::size_t bank);
     // Overwrites all stored voices of a bank and checks the result. Unless expected is
@@ -48,6 +53,12 @@ signals:
     void bankWritten(std::shared_ptr<std::vector<synth::Patch>> voices, const QByteArray &dump);
     void bankInterrupted(); // writing failed half-way; followed by failed
     void failed(const QString &message);
+    void banksRead(std::shared_ptr<std::vector<synth::BankDef>> banks);
+    void nameRead(const QString &bank, int number, const QString &name); // bank: its id
+    void namesRead(const QString &bank);                                 // all of them
+    // Reading banks or names failed; the rest goes on.
+    void namesFailed(const QString &message);
+    void connected(); // to the ports, for banks or names
 
 private:
     synth::DriverFactory makeDriver_;
@@ -62,6 +73,10 @@ private:
     std::unique_ptr<synth::MidiTransport> transport_;
     std::unique_ptr<synth::PacedSender> sender_;
 
+    int namesJob_ = 0;
+
+    void readName(int job, const synth::BankDef &bank, int number);
+    QString noAnswer() const;
     bool connectPorts(const Connection &connection); // false: they were open already
     // Reports a failure; returns false then.
     bool check(const synth::FetchResult &result);

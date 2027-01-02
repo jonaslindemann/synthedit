@@ -268,8 +268,9 @@ try
         return 0;
     }
 
-    const auto before = command == "select" ? selectVoice(driver, sender, inbox, bank, number, timeout)
-                                            : fetchEditBuffer(driver, sender, inbox, timeout);
+    const auto before = command == "select"
+                            ? selectVoice(driver, sender, inbox, device->banks.at(bank), number, timeout)
+                            : fetchEditBuffer(driver, sender, inbox, timeout);
     if (!before.patch)
     {
         explainFailure(before, o);

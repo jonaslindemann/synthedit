@@ -39,12 +39,12 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Proteus 2000: `p2k_cli` reads identity, ROMs, presets and names from the real synth (over
   WIDI), changes single parameters of the edit buffer (layer 1's volume) and sends whole
   presets to it, verified by read-back and by ear. The driver works there for reading, sending and editing: all 735
-  parameters changed one by one (`p2k_cli editall`). Selecting stored presets is tested only
-  against the simulated synth.
+  parameters changed one by one ((`p2k_cli editall`). Selecting stored presets, user and ROM,
+  works there too (`p2k_cli select`).
 - The window works with the Proteus 2000 too (Synth menu): reading, sending, edits, files and
-  library. Tested only against the simulated synth; the driver's rules for values that change
-  others match the real one (`p2k_cli editall`). Its pages are generated. Stored presets cannot
-  be chosen in the window yet.
+  library. Works with the real one, including the list of presets; the driver's rules for values that change
+  others match the real one (`p2k_cli editall`). Its pages are generated. The Presets
+  tab lists the banks of the synth and reads their names.
 - Missing: TX81Z performances (PCED/PMEM), JV drivers.
 
 ## Build and test
@@ -237,7 +237,12 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
   The synth loads the settings of an algorithm late, often after it has taken those sent with it,
   so they are sent again after 120 ms (`followUp`; 20 ms was too short at times, 60 ms never).
 - The device id (0-126) is not the MIDI channel: a connection needs both. Banks depend on the
-  installed ROMs: `Proteus2000Driver::withBanks`.
+  installed ROMs, so the window asks for them (`requestBanks`) and for the names, one bank when it
+  is chosen (about 11 s). It keeps them in `emu.proteus2000.presets.json` beside the library.
+- Select a stored preset with one message that sets 129 (channel), 138 (ROM) and 130 (number), in
+  this order; it takes effect at once. In separate messages the ROM is forgotten, and 138 always
+  reads as 0. Bank select and program change, Edisyn's way, were ignored by the real synth although
+  parameter 137 (receive program change) was 1; the reason is not known.
 - The synth reports each parameter's range and default (command 04). Several ranges in the
   specification are wrong.
 - Single edits arrive without errors every 5 ms for 2 s and every 10 ms for 20 s (volume only).

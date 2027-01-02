@@ -145,32 +145,49 @@ public:
         return "";
     }
 
-    std::unique_ptr<VoiceSelector> selectVoice(const Patch &, std::size_t bank, int number) const override
+    std::unique_ptr<VoiceSelector> selectVoice(const Patch &, const BankDef &bank, int number) const override
     {
-        const auto &b = device_->banks.at(bank);
-        if (number < 0 || number >= b.size)
+        if (number < 0 || number >= bank.size)
             throw std::out_of_range("voice number");
-        return std::make_unique<Selector>(deviceId_, channel_, b.rom, b.first + number);
+        return std::make_unique<Selector>(deviceId_, channel_, bank.rom, bank.first + number);
     }
 
-    // The description with the banks that a synth has: its user presets and sound ROMs.
-    static DeviceDescription withBanks(DeviceDescription d, const p2k::Configuration &c)
+    // The banks depend on the sound ROMs in the synth.
+    Bytes requestBanks() const override
     {
-        d.banks.clear();
+        return p2k::configurationRequest(deviceId_);
+    }
+    std::optional<std::vector<BankDef>> parseBanks(std::span<const std::uint8_t> m) const override
+    {
+        const auto c = p2k::parseConfiguration(m);
+        return c ? std::optional(banksOf(*c)) : std::nullopt;
+    }
+    Bytes requestVoiceName(const BankDef &bank, int number) const override
+    {
+        return p2k::nameRequest(deviceId_, p2k::ObjectType::Preset, bank.first + number, bank.rom);
+    }
+    std::optional<std::string> parseVoiceName(std::span<const std::uint8_t> m, const BankDef &bank,
+                                              int number) const override
+    {
+        if (noSuchName(m))
+            return "";
+        return presetName(m, bank.rom, bank.first + number);
+    }
+
+    static std::vector<BankDef> banksOf(const p2k::Configuration &c)
+    {
+        std::vector<BankDef> banks;
         const auto add = [&](const std::string &id, const std::string &name, int rom, int count) {
             for (int first = 0; first < count; first += 128)
             {
                 const auto n = std::to_string(first / 128);
-                d.banks.push_back({id + n, name + " " + n, std::min(128, count - first), {}, rom, first});
+                banks.push_back({id + n, name + " " + n, std::min(128, count - first), {}, rom, first, true});
             }
         };
         add("U", "User", p2k::kUserRom, c.userPresets);
         for (const auto &rom : c.roms)
-        {
-            const auto id = "ROM " + std::to_string(rom.id);
-            add(id + ":", id + ", bank", rom.id, rom.presets);
-        }
-        return d;
+            add("ROM" + std::to_string(rom.id) + "-", romName(rom.id), rom.id, rom.presets);
+        return banks;
     }
 
 private:
@@ -257,7 +274,34 @@ private:
         p2k::PresetReceiver preset_;
     };
 
-    // Selects with bank select and program change, like a keyboard would. First asks for the
+    // From Edisyn. Only those whose id means one ROM.
+    static std::string romName(int id)
+    {
+        static const std::map<int, std::string> names{{4, "Composer"},      {5, "Protozoa"}, {6, "B3"},
+                                                      {7, "XLead"},         {9, "World"},    {10, "Orchestral 1"},
+                                                      {11, "Orchestral 2"}, {13, "Phatt"}};
+        const auto it = names.find(id);
+        return it == names.end() ? "ROM " + std::to_string(id) + "," : it->second;
+    }
+
+    static bool noSuchName(std::span<const std::uint8_t> m)
+    {
+        return p2k::isCommand(m, 0x70, 11) && p2k::word(m, 6) == 0x0C;
+    }
+
+    static std::optional<std::string> presetName(std::span<const std::uint8_t> m, int rom, int number)
+    {
+        const auto name = p2k::parseName(m);
+        if (!name || name->type != static_cast<int>(p2k::ObjectType::Preset) || name->number != number ||
+            name->romId != rom)
+            return std::nullopt;
+        auto s = name->name;
+        s.erase(s.find_last_not_of(std::string(" \0", 2)) + 1);
+        return s;
+    }
+
+    // Sets the preset of the channel with parameter edits. Bank select and program change need not
+    // work: the real synth ignored them although it was set to receive them. First asks for the
     // preset's name, to know afterwards whether it worked.
     class Selector final : public VoiceSelector {
     public:
@@ -267,30 +311,33 @@ private:
 
         std::vector<Message> start() override
         {
-            return {{p2k::nameRequest(deviceId_, p2k::ObjectType::Preset, number_, rom_)},
-                    {Bytes{0xF0, 0x7D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xF7}}}; // see fetchDump
+            return {{p2k::nameRequest(deviceId_, p2k::ObjectType::Preset, number_, rom_)}, {filler()}};
         }
 
         Step feed(std::span<const std::uint8_t> m) override
         {
             Step s;
-            if (p2k::isCommand(m, 0x70, 11) && p2k::word(m, 6) == 0x0C)
+            if (const auto p = p2k::parseParameter(m); p && p->id == p2k::kChannelPreset && name_)
+            {
+                s.consumed = s.done = true;
+                if (p->value != number_)
+                    s.error = "the synth did not select the preset";
+                return s;
+            }
+            if (noSuchName(m))
             {
                 s.consumed = true;
                 s.error = "the synth has no such preset";
                 return s;
             }
-            const auto name = p2k::parseName(m);
-            if (!name || name->type != static_cast<int>(p2k::ObjectType::Preset) || name->number != number_ ||
-                name->romId != rom_)
-                return s;
-            name_ = trimmed(name->name);
-            const auto status = [&](int kind) { return static_cast<std::uint8_t>(kind | channel_); };
-            const auto data = [](int value) { return static_cast<std::uint8_t>(value & 0x7F); };
-            s.consumed = s.done = true;
-            s.send = {{Bytes{status(0xB0), 0, data(rom_)}},
-                      {Bytes{status(0xB0), 32, data(number_ / 128)}},
-                      {Bytes{status(0xC0), data(number_ % 128)}, Millis(200)}}; // a guess
+            if (const auto name = presetName(m, rom_, number_); name && !name_)
+            {
+                name_ = name;
+                s.consumed = true;
+                s.send = {{p2k::presetSelection(deviceId_, channel_, rom_, number_), Millis(50)},
+                          {p2k::parameterRequest(deviceId_, p2k::kChannelPreset)},
+                          {filler()}};
+            }
             return s;
         }
 
@@ -301,8 +348,7 @@ private:
 
         std::string cancelHint() const override
         {
-            return "Check that the synth receives program changes on channel " + std::to_string(channel_ + 1) +
-                   ", and that this is the channel selected on its display";
+            return "Check that channel " + std::to_string(channel_ + 1) + " is the one selected on the synth's display";
         }
 
         bool succeeded(const Patch &p) const override
@@ -312,13 +358,7 @@ private:
 
     private:
         int deviceId_, channel_, rom_, number_;
-        std::string name_;
-
-        static std::string trimmed(std::string s)
-        {
-            s.erase(s.find_last_not_of(std::string(" \0", 2)) + 1);
-            return s;
-        }
+        std::optional<std::string> name_; // once known
     };
 };
 

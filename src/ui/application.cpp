@@ -1,6 +1,8 @@
 #include "application.hpp"
 
 #include <QApplication>
+#include <QDir>
+#include <QFileInfo>
 
 int runWindows(const std::vector<SynthChoice> &synths, const synth::MidiBackend &backend, QSettings &settings,
                const QString &libraryPath, const std::function<void(MainWindow &)> &created)
@@ -16,6 +18,8 @@ int runWindows(const std::vector<SynthChoice> &synths, const synth::MidiBackend 
             chosen = synths.begin();
         MainWindow window(chosen->device, chosen->makeDriver, backend);
         window.offerSynths(devices);
+        window.openPresetNames(
+            QFileInfo(libraryPath).dir().filePath(QString::fromStdString(chosen->device->id) + ".presets.json"));
         window.loadSettings(settings);
         window.openLibrary(libraryPath);
         if (created)

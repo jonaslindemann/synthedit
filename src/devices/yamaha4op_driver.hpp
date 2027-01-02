@@ -83,14 +83,11 @@ public:
                " and, according to the manual, after every bank received.";
     }
 
-    std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, std::size_t bank, int number) const override
+    std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, const BankDef &bank, int number) const override
     {
-        int memory = number;
-        for (std::size_t i = 0; i < bank; ++i)
-            memory += device_->banks.at(i).size;
-        if (number < 0 || number >= device_->banks.at(bank).size)
+        if (number < 0 || number >= bank.size)
             throw std::out_of_range("voice number");
-        return std::make_unique<Selector>(current, channel_, memory);
+        return std::make_unique<Selector>(current, channel_, bank.first + number);
     }
 
 private:

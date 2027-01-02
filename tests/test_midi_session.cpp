@@ -88,7 +88,7 @@ int main(int argc, char **argv)
     // entry for bank D or if the user's settings do not lead there.
     using Mode = FakeTx81z::Mode;
     const auto select = [&](std::size_t bank, int number) {
-        return selectVoice(driver, sender, inbox, bank, number, Millis(120));
+        return selectVoice(driver, sender, inbox, device->banks.at(bank), number, Millis(120));
     };
     for (const auto mode : {Mode::Play, Mode::Performance, Mode::Edit, Mode::Utility})
     {

@@ -124,15 +124,24 @@ void testDriver(const Device &device)
     CHECK(loaded.size() == 2 && differences(loaded[0], wanted).empty() && differences(loaded[1], wanted).empty());
 
     // Stored presets, in user memory and ROM.
-    auto full = std::make_shared<const DeviceDescription>(
-        Proteus2000Driver::withBanks(*device, {512, {{FakeProteus2000::kRom, 1000, 1174}}}));
-    CHECK(device->banks.size() == 4 && full->banks.size() == 12);
-    CHECK(full->banks[4].id == "ROM 4:0" && full->banks[11].first == 896 && full->banks[11].size == 104);
-    full = std::make_shared<const DeviceDescription>(
-        Proteus2000Driver::withBanks(*device, {512, {{FakeProteus2000::kRom, 1024, 1174}}}));
-    const Proteus2000Driver selecting(full, 18, 2);
+    const auto get = [&](Bytes request, const auto &parse) {
+        return ask(std::move(request), parse, sender, inbox, Millis(300));
+    };
+    const auto banks = get(driver.requestBanks(), [&](auto m) { return driver.parseBanks(m); });
+    CHECK(banks && banks->size() == 12 && (*banks)[3].name == "User 3" && (*banks)[4].name == "Composer 0");
+    CHECK((*banks)[11].rom == FakeProteus2000::kRom && (*banks)[11].first == 896 && (*banks)[11].size == 128);
+    CHECK(Proteus2000Driver::banksOf({512, {{2, 1000, 1174}}}).back().size == 104);
+    const auto name = [&](std::size_t bank, int number) {
+        const auto &b = banks->at(bank);
+        return get(driver.requestVoiceName(b, number), [&](auto m) { return driver.parseVoiceName(m, b, number); });
+    };
+    CHECK(name(1, 72) == "usr:200" && name(11, 127) == "rom:1023" && name(1, 73) == "");
+    CHECK((presetSelection(18, 2, 4, 700) ==
+           Bytes{0xF0, 0x18, 0x0F, 18, 0x55, 1, 6, 1, 1, 2, 0, 10, 1, 4, 0, 2, 1, 60, 5, 0xF7}));
+
+    const Proteus2000Driver selecting(device, 18, 2);
     const auto select = [&](std::size_t bank, int number) {
-        return selectVoice(selecting, sender, inbox, bank, number, Millis(300));
+        return selectVoice(selecting, sender, inbox, banks->at(bank), number, Millis(300));
     };
     auto r = select(1, 72);
     CHECK(r.patch && r.patch->name() == "usr:200" && synth.heard.name() == "usr:200");
@@ -142,7 +151,7 @@ void testDriver(const Device &device)
     // Failures: the edit buffer is as before.
     r = select(0, 5);
     CHECK(!r.patch && r.error.find("no such preset") != std::string::npos && synth.patch.name() == "rom:1023");
-    synth.ignoresProgramChanges = true;
+    synth.ignoresSelection = true;
     r = select(0, 0);
     CHECK(!r.patch && r.error.find("channel 3") != std::string::npos && synth.patch.name() == "rom:1023");
     synth.corrupt = true;

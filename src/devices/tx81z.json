@@ -10,29 +10,29 @@
     { "id": "aced", "size": 23 }
   ],
   "banks": [
-    { "id": "I", "name": "I (internal)", "size": 32 },
-    { "id": "A", "name": "A (preset)",   "size": 32,
+    { "id": "I", "name": "I (internal)", "size": 32, "first": 0 },
+    { "id": "A", "name": "A (preset)",   "size": 32, "first": 32,
       "voices": [
         "GrandPiano", "Uprt piano", "Deep Grd", "HonkeyTonk", "Elec Grand", "Fuzz Piano", "SkoolPiano", "Thump Pno",
         "LoTine81Z", "HiTine81Z", "ElectroPno", "NewElectro", "DynomiteEP", "DynoWurlie", "Wood Piano", "Reed Piano",
         "PercOrgan", "16 8 4 2 F", "PumpOrgan", "<6 Tease>", "Farcheeza", "Small Pipe", "Big Church", "AnalogOrgn",
         "Thin Clav", "EZ Clav", "Fuzz Clavi", "LiteHarpsi", "RichHarpsi", "Celeste", "BriteCelst", "Squeezebox"
       ] },
-    { "id": "B", "name": "B (preset)",   "size": 32,
+    { "id": "B", "name": "B (preset)",   "size": 32, "first": 64,
       "voices": [
         "Trumpet81Z", "Full Brass", "Flugelhorn", "ChorusBras", "FrenchHorn", "AtackBrass", "SpitBoneBC", "Horns BC",
         "MelloTenor", "RaspAlto", "Flute", "Pan Floot", "Bassoon", "Oboe", "Clarinet", "Harmonica",
         "DoubleBass", "BowCello", "BoxCello", "SoloViolin", "HiString 1", "LowString", "Pizzicato", "Harp",
         "ReverbStrg", "SynString", "Voices", "HarmoPad", "FanfarTpts", "HiString 2", "PercFlute", "BreathOrgn"
       ] },
-    { "id": "C", "name": "C (preset)",   "size": 32,
+    { "id": "C", "name": "C (preset)",   "size": 32, "first": 96,
       "voices": [
         "NylonGuit", "Guitar #1", "TwelveStrg", "Funky Pick", "AllThatJaz", "HeavyMetal", "Old Banjo", "Zither",
         "ElecBass 1", "SqncrBass", "SynFunkBas", "ElecBass 2", "AnalogBass", "Jaco Bass", "LatelyBass", "MonophBass",
         "StadiumSol", "TrumptSolo", "BCSexyPhon", "Lyrisyn", "WarmSquare", "Sync Lead", "MellowSqar", "Jazz Flute",
         "HeavyLead", "Java Jive", "Xylophone", "GreatVibes", "Sitar", "Bell Pad", "PlasticHit", "DigiAnnie"
       ] },
-    { "id": "D", "name": "D (preset)",   "size": 32,
+    { "id": "D", "name": "D (preset)",   "size": 32, "first": 128,
       "voices": [
         "BaadBreath", "VocalNuts", "KrstlChoir", "Metalimba", "WaterGlass", "BowedBell", ">>WOW<<", "Fuzzy Koto",
         "Spc Midiot", "Gurgle", "Hole in 1", "Birds", "MalibuNite", "Helicopter", "Flight Sim", "Brthbells",

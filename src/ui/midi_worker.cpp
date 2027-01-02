@@ -45,15 +45,20 @@ bool MidiWorker::check(const FetchResult &result)
         emit failed(tr("The data was not received correctly: %1.").arg(QString::fromStdString(result.error)));
     else if (result.incomplete)
         emit failed(tr("Only part of the data arrived. Try again."));
-    else if (driver_->description().deviceIds > 0)
-        emit failed(tr("No answer from the synth. Check the ports, that its device ID is %1, and that MIDI In and Out "
-                       "are both connected.")
-                        .arg(connection_.deviceId));
     else
-        emit failed(tr("No answer from the synth. Check the ports, that its receive channel is %1, and that MIDI In "
-                       "and Out are both connected.")
-                        .arg(connection_.channel + 1));
+        emit failed(noAnswer());
     return false;
+}
+
+QString MidiWorker::noAnswer() const
+{
+    if (driver_->description().deviceIds > 0)
+        return tr("No answer from the synth. Check the ports, that its device ID is %1, and that MIDI In and Out "
+                  "are both connected.")
+            .arg(connection_.deviceId);
+    return tr("No answer from the synth. Check the ports, that its receive channel is %1, and that MIDI In "
+              "and Out are both connected.")
+        .arg(connection_.channel + 1);
 }
 
 void MidiWorker::readVoice(const Connection &connection)
@@ -70,7 +75,7 @@ void MidiWorker::readVoice(const Connection &connection)
     }
 }
 
-void MidiWorker::selectVoice(const Connection &connection, std::size_t bank, int number)
+void MidiWorker::selectVoice(const Connection &connection, const BankDef &bank, int number)
 {
     try
     {
@@ -81,6 +86,83 @@ void MidiWorker::selectVoice(const Connection &connection, std::size_t bank, int
     {
         disconnectPorts();
         emit failed(QString::fromStdString(e.what()));
+    }
+}
+
+void MidiWorker::readBanks(const Connection &connection)
+{
+    try
+    {
+        if (connectPorts(connection))
+            emit connected();
+        const auto banks =
+            ask(driver_->requestBanks(), [&](auto m) { return driver_->parseBanks(m); }, *sender_, inbox_, timeout_);
+        if (banks)
+            emit banksRead(std::make_shared<std::vector<BankDef>>(*banks));
+        else
+            emit namesFailed(noAnswer());
+    } catch (const std::exception &e)
+    {
+        disconnectPorts();
+        emit failed(QString::fromStdString(e.what()));
+    }
+}
+
+void MidiWorker::readNames(const Connection &connection, const BankDef &bank)
+{
+    try
+    {
+        if (connectPorts(connection))
+            emit connected();
+        readName(++namesJob_, bank, 0);
+    } catch (const std::exception &e)
+    {
+        disconnectPorts();
+        emit failed(QString::fromStdString(e.what()));
+    }
+}
+
+// Reads the next name that is missing, then calls itself through the event loop.
+void MidiWorker::readName(int job, const BankDef &bank, int number)
+{
+    if (job != namesJob_)
+        return;
+    if (!sender_)
+    {
+        emit namesFailed({}); // disconnected meanwhile, which has been reported
+        return;
+    }
+    const auto id = QString::fromStdString(bank.id);
+    const auto known = [&](int n) {
+        return static_cast<std::size_t>(n) < bank.voices.size() && !bank.voices[static_cast<std::size_t>(n)].empty();
+    };
+    while (number < bank.size && known(number))
+        ++number;
+    if (number >= bank.size)
+    {
+        emit namesRead(id);
+        return;
+    }
+    try
+    {
+        std::optional<std::string> name;
+        for (int attempt = 0; attempt < 2 && !name; ++attempt)
+            name = ask(
+                driver_->requestVoiceName(bank, number),
+                [&](auto m) { return driver_->parseVoiceName(m, bank, number); }, *sender_, inbox_, timeout_);
+        if (!name)
+        {
+            emit namesFailed(noAnswer());
+            return;
+        }
+        emit nameRead(id, number, QString::fromStdString(printable(*name)));
+        QMetaObject::invokeMethod(
+            this, [this, job, bank, number] { readName(job, bank, number + 1); }, Qt::QueuedConnection);
+    } catch (const std::exception &e)
+    {
+        disconnectPorts();
+        emit failed(QString::fromStdString(e.what()));
+        emit namesFailed({});
     }
 }
 

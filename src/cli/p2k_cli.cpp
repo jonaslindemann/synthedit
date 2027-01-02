@@ -20,6 +20,7 @@ constexpr const char *kUsage = R"(Usage:
   p2k_cli show FILE...                      print a saved preset; of several, only what is odd
   p2k_cli names TYPE ROM FIRST COUNT [options]
                                             TYPE: preset, instrument, arp, setup, demo, riff
+  p2k_cli select N ROM [options]            select a stored preset on --channel, as the editor does
   p2k_cli value ID [options]                read one parameter that belongs to no layer
   p2k_cli value ID LAYER [options]          read one parameter of the current preset
   p2k_cli table FIRST LAST LAYER [options]  ID, value, minimum, maximum and default of many
@@ -38,11 +39,11 @@ Options:
   --out P        output port, overrides --port
   --id N         the synth's device ID, 0-126 (default 0)
   --timeout MS   how long to wait for an answer (default 3000)
-  --channel N    listen: MIDI channel to play notes on, 1-16 (default 1)
+  --channel N    listen, select: MIDI channel, 1-16 (default 1)
   --pause MS     send: pause after each part of the preset (default 150)
   --save FILE    preset: write the received SysEx to a new file
 
-set, edit, editall, stream, listen and send change the current preset only, until another one is selected.
+set, edit, editall, select, stream, listen and send change the current preset only, until another one is selected.
 Nothing is stored.
 )";
 
@@ -182,8 +183,8 @@ public:
     {
         inbox_.clear();
         midi_->send(request);
-        // A WIDI adapter holds back short messages until more data follows, see fetchDump.
-        midi_->send(Bytes{0xF0, 0x7D, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xF7});
+        // See there.
+        midi_->send(filler());
         const auto start = Clock::now();
         std::size_t others = 0;
         while (Clock::now() < std::max(start, inbox_.lastData()) + timeout_)
@@ -441,6 +442,28 @@ int edit(const Options &o, bool every)
     return ok ? 0 : 1;
 }
 
+// Uses the driver. The preset replaces the current one of the channel.
+int select(const Options &o)
+{
+    if (o.args.size() != 3)
+        throw UsageError("select needs N ROM");
+    const int number = parseInt("N", o.args[1], 0, p2k::kEditBuffer - 1);
+    const int rom = parseInt("ROM", o.args[2], 0, 0x3FFF);
+    const auto ports = WinMidiTransport::list();
+    SysexInbox inbox;
+    WinMidiTransport midi(choosePort(ports.inputs, o.in, "input"), choosePort(ports.outputs, o.out, "output"), inbox);
+    const auto device = loadDevice();
+    const Proteus2000Driver driver(device, o.id, o.channel - 1);
+    PacedSender sender(midi, device->messageGap);
+    const auto start = Clock::now();
+    const auto r = selectVoice(driver, sender, inbox, {"", "", number + 1, {}, rom}, number, Millis(o.timeoutMs));
+    if (!r.patch)
+        throw std::runtime_error(r.error);
+    std::cout << "Selected " << printable(r.patch->name()) << " in "
+              << std::chrono::duration_cast<Millis>(Clock::now() - start).count() << " ms\n";
+    return 0;
+}
+
 // Prints the parameters of saved presets; with several files only what is not understood.
 int show(const Options &o)
 {
@@ -670,6 +693,8 @@ try
         return table(o);
     if (command == "edit" || command == "editall")
         return edit(o, command == "editall");
+    if (command == "select")
+        return select(o);
     if (command == "show")
         return show(o);
     if (command == "send")

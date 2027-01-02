@@ -59,6 +59,8 @@ public:
     void importVoices(const QStringList &paths);
     // The window's voice.
     void addToLibrary();
+    // Keeps the names of the presets in the synth in this file, if they have to be read from there.
+    void openPresetNames(const QString &path);
 
     enum class Answer {
         Write, // to the synth; only from askToKeepBank
@@ -106,8 +108,14 @@ private:
     QDockWidget *voicesPanel_;
     QTabWidget *voicesTabs_;
     QWidget *bankTab_, *presetTab_, *libraryTab_;
-    QComboBox *presetBank_; // data: index in device_->banks
+    std::vector<synth::BankDef> presetBanks_; // same order as in presetBank_
+    QComboBox *presetBank_;
     QListWidget *presetList_;
+    // Only for synths that have to be asked for the names.
+    bool asksForNames_ = false, readingNames_ = false;
+    QString namesPath_;
+    QPushButton *readNames_;
+    QAction *readNamesAgain_;
     bool loadingInto_ = false;  // the preset being loaded goes into the selected place in the bank
     QStackedWidget *bankPages_; // without and with a bank
     QLabel *bankTitle_;
@@ -194,6 +202,15 @@ private:
     void loadPresetInto();
     void requestPreset();
     std::size_t presetBank() const;
+    void showPresetBanks(std::vector<synth::BankDef> banks);
+    void showPresets();
+    QString presetText(const synth::BankDef &bank, int row) const;
+    QString presetPlace(const synth::BankDef &bank, int row) const;
+    bool namesMissing() const;
+    void readPresetNames(bool again);
+    void readMissingNames();
+    void savePresetNames();
+    void updatePresetTab();
     std::optional<std::size_t> readableBank() const;
     void showPatch(const synth::Patch &patch);
     const synth::Patch &original() const;

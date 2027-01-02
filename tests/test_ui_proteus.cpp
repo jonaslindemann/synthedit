@@ -100,7 +100,6 @@ private slots:
         // Nothing that this synth cannot do.
         for (const char *name : {"readBank", "writeBank", "initBank"})
             QVERIFY(!find<QAction>(name)->isVisible());
-        QVERIFY(!find<QTabWidget>("voicesTabs")->isTabVisible(1));
         // Names in number boxes can be typed.
         auto *chorus = control<QSpinBox>("layer1.chorus");
         QCOMPARE(chorus->text(), "Off");
@@ -202,6 +201,69 @@ private slots:
         find<QAction>("undo")->trigger();
         QCOMPARE(shown("fxB.delay"), 20);
         QVERIFY(agrees());
+    }
+
+    void listsPresets()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("names.json");
+        window_->openPresetNames(path);
+        auto *tabs = find<QTabWidget>("voicesTabs");
+        QCOMPARE(tabs->tabText(tabs->currentIndex()), "Presets");
+        auto *banks = find<QComboBox>("presetBank");
+        auto *list = find<QListWidget>("presets");
+        auto *button = find<QPushButton>("readNames");
+        auto *again = find<QAction>("readNamesAgain");
+        QCOMPARE(list->count(), 0);
+        QVERIFY(button->isVisible());
+        button->click();
+        QVERIFY(!button->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(banks->count(), 12, 5000);
+        QCOMPARE(list->count(), 128);
+        // Presets can be loaded while the names arrive, and another bank can be chosen.
+        emit list->itemClicked(list->item(0));
+        list->setCurrentRow(0);
+        banks->setCurrentIndex(11);
+        emit banks->activated(11);
+        QCOMPARE(list->item(127)->text(), "127");
+        QTRY_VERIFY_WITH_TIMEOUT(again->isEnabled(), 30000);
+        QCOMPARE(list->item(127)->text(), "127  rom:1023");
+        QCOMPARE(list->item(126)->text(), "126  (no name)");
+        list->setCurrentRow(127);
+        emit list->itemClicked(list->item(127));
+        QTRY_VERIFY_WITH_TIMEOUT(message().startsWith("Loaded voice Composer 7, 127."), 5000);
+        QCOMPARE(find<QLineEdit>("voiceName")->text(), "rom:1023");
+        control<QSpinBox>("layer1.volume")->setValue(-9);
+        QVERIFY(agrees());
+        // No such preset: the edited one stays.
+        list->setCurrentRow(126);
+        emit list->itemClicked(list->item(126));
+        QTRY_VERIFY_WITH_TIMEOUT(message().contains("no such preset"), 5000);
+        QCOMPARE(shown("layer1.volume"), -9);
+        QVERIFY(agrees());
+        if (const auto file = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !file.isEmpty())
+            QVERIFY(window_->grab().save(file + "list.png"));
+
+        // The names are kept; those still missing can be read.
+        init();
+        window_->openPresetNames(path);
+        banks = find<QComboBox>("presetBank");
+        list = find<QListWidget>("presets");
+        QCOMPARE(banks->count(), 12);
+        QVERIFY(find<QPushButton>("readNames")->isVisible());
+        banks->setCurrentIndex(11);
+        QCOMPARE(list->item(127)->text(), "127  rom:1023");
+        QVERIFY(!find<QPushButton>("readNames")->isVisible());
+        // Again: those shown disappear first.
+        find<QAction>("readNamesAgain")->trigger();
+        QCOMPARE(list->item(127)->text(), "127");
+        QTRY_VERIFY_WITH_TIMEOUT(find<QAction>("readNamesAgain")->isEnabled(), 30000);
+        QCOMPARE(list->item(127)->text(), "127  rom:1023");
+
+        find<QSpinBox>("deviceId")->setValue(5);
+        find<QAction>("readNamesAgain")->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(message().contains("device ID is 5"), 5000);
+        QVERIFY(find<QPushButton>("readNames")->isVisible());
     }
 
     void savesFiles()
