@@ -108,7 +108,8 @@ std::vector<Patch> loadVoices(const std::shared_ptr<const DeviceDescription> &de
     const Bytes data{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
     try
     {
-        return decodeVoicesFromAnyDevice([&](int id) { return std::make_unique<Yamaha4OpDriver>(device, id); }, data);
+        return decodeVoicesFromAnyDevice(
+            [&](int channel, int) { return std::make_unique<Yamaha4OpDriver>(device, channel); }, data);
     } catch (const std::runtime_error &e)
     {
         throw std::runtime_error(path + ": " + e.what());

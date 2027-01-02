@@ -111,6 +111,7 @@ class DeviceDescription {
 public:
     std::string id, manufacturer, model, driver;
     Millis messageGap{0}; // default pause after each SysEx message
+    int deviceIds = 0;    // how many SysEx device ids there are; 0: the MIDI channel is used instead
     NameField patchName;
     std::vector<BlockDef> blocks;
     std::vector<BankDef> banks; // empty: voices cannot be selected
@@ -129,6 +130,7 @@ public:
         d.model = j.at("model");
         d.driver = j.at("driver");
         d.messageGap = Millis(j.value("messageGapMs", 0));
+        d.deviceIds = j.value("deviceIds", 0);
         for (const auto &b : j.at("blocks"))
             d.blocks.push_back({b.at("id"), b.at("size")});
         for (const auto &b : j.value("banks", nlohmann::json::array()))
@@ -452,6 +454,26 @@ public:
     virtual std::string bankWriteHint() const = 0;
     virtual std::vector<Bytes> encodeEditBuffer(const Patch &) const = 0;
     virtual Bytes encodeParameterChange(const Patch &, const ParameterDef &) const = 0;
+    // Sent some time after an edit, if the synth needs that. Such an edit should have no key.
+    struct FollowUp {
+        Bytes data; // empty: nothing
+        Millis delay{0};
+    };
+    virtual FollowUp followUp(const Patch &, const ParameterDef &) const
+    {
+        return {};
+    }
+    // An edit that is still queued is replaced by a later one with the same key. Empty: never.
+    virtual std::string editKey(const ParameterDef &p) const
+    {
+        return p.id;
+    }
+    // The patch after an edit, with everything else that the synth then changes by itself.
+    virtual Patch edited(Patch patch, const ParameterDef &p, int value) const
+    {
+        patch.restore(p, value);
+        return patch;
+    }
     // current: the edit buffer, which the selected voice will replace.
     virtual std::unique_ptr<VoiceSelector> selectVoice(const Patch &current, std::size_t bank, int number) const = 0;
 };
@@ -459,19 +481,20 @@ public:
 // Maps the JSON "driver" key to a C++ protocol implementation.
 class DriverRegistry {
 public:
-    using Factory = std::function<std::unique_ptr<SynthDriver>(std::shared_ptr<const DeviceDescription>, int deviceId)>;
+    using Factory = std::function<std::unique_ptr<SynthDriver>(std::shared_ptr<const DeviceDescription>, int channel,
+                                                               int deviceId)>;
 
     void add(const std::string &key, Factory f)
     {
         factories_[key] = std::move(f);
     }
 
-    std::unique_ptr<SynthDriver> create(std::shared_ptr<const DeviceDescription> d, int deviceId) const
+    std::unique_ptr<SynthDriver> create(std::shared_ptr<const DeviceDescription> d, int channel, int deviceId = 0) const
     {
         const auto it = factories_.find(d->driver);
         if (it == factories_.end())
             throw std::runtime_error("no driver: " + d->driver);
-        return it->second(std::move(d), deviceId);
+        return it->second(std::move(d), channel, deviceId);
     }
 
 private:

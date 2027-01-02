@@ -246,7 +246,8 @@ private slots:
             return synth;
         };
         window_ = std::make_unique<MainWindow>(
-            device_, [d = device_](int ch) { return std::make_unique<Yamaha4OpDriver>(d, ch); }, backend, Millis(400));
+            device_, [d = device_](int ch, int) { return std::make_unique<Yamaha4OpDriver>(d, ch); }, backend,
+            Millis(400));
         window_->askToSave = [this] {
             ++asked_;
             return answer_;

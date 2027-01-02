@@ -83,12 +83,12 @@ inline Bytes parameterEdit(int deviceId, int id, int value)
 // those that belong to none.
 // One message selects and edits, so that the edit cannot go anywhere else. The selection is
 // also what makes edits heard after a whole preset was sent.
-inline Bytes editBufferEdit(int deviceId, int layer, std::initializer_list<int> edits)
+inline Bytes editBufferEdit(int deviceId, int layer, const std::vector<int> &edits)
 {
     std::vector<int> words{kPresetSelect, -1};
     if (layer >= 0)
         words.insert(words.end(), {kLayerSelect, layer});
-    words.insert(words.end(), edits);
+    words.insert(words.end(), edits.begin(), edits.end());
     auto m = message(deviceId, {0x01, static_cast<int>(words.size())});
     m.pop_back();
     for (const int w : words)

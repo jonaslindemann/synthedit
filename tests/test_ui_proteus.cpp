@@ -1,0 +1,280 @@
+// Drives the real window against a simulated Proteus 2000; needs no hardware.
+#include <QAction>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <fstream>
+
+#include "devices/yamaha4op_driver.hpp"
+#include "fake_proteus2000.hpp"
+#include "ui/application.hpp"
+
+using namespace synth;
+
+class TestUiProteus : public QObject {
+    Q_OBJECT
+
+    std::shared_ptr<const DeviceDescription> device_, tx81z_;
+    MidiBackend backend_;
+    DriverFactory makeDriver_;
+    std::unique_ptr<MainWindow> window_;
+    FakeProteus2000 *synth_ = nullptr; // belongs to the window's MIDI thread: look only when it is idle
+
+    static std::shared_ptr<const DeviceDescription> load(const char *path)
+    {
+        std::ifstream in(path);
+        return std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(in)));
+    }
+    template <typename T> T *find(const char *name)
+    {
+        auto *w = window_->findChild<T *>(name);
+        if (!w)
+            qFatal("no widget %s", name);
+        return w;
+    }
+    template <typename T> T *control(const char *parameter)
+    {
+        return find<QWidget>(parameter)->findChild<T *>();
+    }
+    int shown(const char *parameter)
+    {
+        return control<QSpinBox>(parameter)->value();
+    }
+    void click(const char *name)
+    {
+        auto *button = find<QPushButton>(name);
+        button->click();
+        QVERIFY(!button->isEnabled());
+        QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 20000);
+    }
+    QString message()
+    {
+        return find<QLabel>("message")->text();
+    }
+    // Reads again: does the synth have the window's voice?
+    bool agrees()
+    {
+        click("read");
+        return message().startsWith("Changes are sent");
+    }
+
+private slots:
+    void initTestCase()
+    {
+        device_ = load(PROTEUS2000_JSON);
+        tx81z_ = load(TX81Z_JSON);
+        backend_.list = [] { return PortNames{{"Synth"}, {"Synth"}}; };
+        backend_.open = [this](const std::string &, const std::string &,
+                               SysexInbox &inbox) -> std::unique_ptr<MidiTransport> {
+            auto synth = std::make_unique<FakeProteus2000>(device_, 18, 2, inbox);
+            synth->loadsLate = true;
+            synth_ = synth.get();
+            return synth;
+        };
+        makeDriver_ = [this](int channel, int id) { return std::make_unique<Proteus2000Driver>(device_, id, channel); };
+    }
+
+    void init()
+    {
+        window_ = std::make_unique<MainWindow>(device_, makeDriver_, backend_, Millis(400));
+        window_->askToSave = [] { return MainWindow::Answer::Discard; };
+        window_->resize(1280, 800);
+        window_->show();
+        find<QSpinBox>("channel")->setValue(3);
+        find<QSpinBox>("deviceId")->setValue(18);
+    }
+
+    void cleanup()
+    {
+        window_.reset();
+    }
+
+    void showsPreset()
+    {
+        click("read");
+        QCOMPARE(find<QLineEdit>("voiceName")->text(), "usr:0");
+        auto *tabs = find<QTabWidget>("pages");
+        QCOMPARE(tabs->count(), 13);
+        QCOMPARE(tabs->tabText(0), "Preset");
+        // Nothing that this synth cannot do.
+        for (const char *name : {"readBank", "writeBank", "initBank"})
+            QVERIFY(!find<QAction>(name)->isVisible());
+        QVERIFY(!find<QTabWidget>("voicesTabs")->isTabVisible(1));
+        // Names in number boxes can be typed.
+        auto *chorus = control<QSpinBox>("layer1.chorus");
+        QCOMPARE(chorus->text(), "Off");
+        chorus->setValue(7);
+        QCOMPARE(chorus->text(), "7");
+        chorus->findChild<QLineEdit *>()->setText("off");
+        QTest::keyClick(chorus, Qt::Key_Return);
+        QCOMPARE(chorus->value(), 0);
+        if (const auto path = qEnvironmentVariable("SYNTHEDIT_SCREENSHOT"); !path.isEmpty())
+            for (int i = 0; i < tabs->count(); ++i)
+            {
+                tabs->setCurrentIndex(i);
+                QTest::qWait(50);
+                QVERIFY(window_->grab().save(path + QString::number(i) + ".png"));
+            }
+    }
+
+    void saysWhatToCheck()
+    {
+        find<QSpinBox>("deviceId")->setValue(5);
+        click("read");
+        QVERIFY2(message().contains("device ID is 5"), qPrintable(message()));
+    }
+
+    void sendsEdits()
+    {
+        click("read");
+        control<QSpinBox>("layer3.volume")->setValue(-20);
+        control<QComboBox>("layer2.filter.type")->setCurrentIndex(3);
+        control<QSpinBox>("layer4.cord24.amount")->setValue(-50);
+        QVERIFY(agrees());
+        QCOMPARE(synth_->heard.get("layer3.volume"), -20);
+        QCOMPARE(synth_->heard.get("layer1.volume"), 0);
+        QCOMPARE(synth_->heard.get("layer4.cord24.amount"), -50);
+        QCOMPARE(synth_->editsOfStoredPresets, 0);
+        // Edits are still heard after a whole preset was sent.
+        click("send");
+        QVERIFY2(!message().contains("correctly"), qPrintable(message()));
+        control<QSpinBox>("layer3.volume")->setValue(-10);
+        QVERIFY(agrees());
+        QCOMPARE(synth_->heard.get("layer3.volume"), -10);
+    }
+
+    // The synth changes some values by itself; the window must know.
+    void followsLimits()
+    {
+        click("read");
+        control<QSpinBox>("layer2.velocityHigh")->setValue(100);
+        control<QSpinBox>("layer2.velocityLowFade")->setValue(60);
+        QVERIFY(agrees());
+        control<QSpinBox>("layer2.velocityLow")->setValue(70);
+        QCOMPARE(shown("layer2.velocityLowFade"), 30);
+        QVERIFY(agrees());
+        control<QSpinBox>("layer2.velocityLow")->setValue(110);
+        QCOMPARE(shown("layer2.velocityHigh"), 110);
+        QCOMPARE(shown("layer2.velocityLowFade"), 0);
+        control<QSpinBox>("layer2.velocityLowFade")->setValue(5); // no room
+        QCOMPARE(shown("layer2.velocityLowFade"), 0);
+        QVERIFY(agrees());
+        // One edit is one undo step, whatever it changed.
+        find<QAction>("undo")->trigger();
+        QCOMPARE(shown("layer2.velocityHigh"), 100);
+        QCOMPARE(shown("layer2.velocityLowFade"), 30);
+        find<QAction>("undo")->trigger();
+        QCOMPARE(shown("layer2.velocityLowFade"), 60);
+        QVERIFY(agrees());
+
+        auto *slider = control<QSlider>("arp.keyLow");
+        control<QSpinBox>("arp.keyHigh")->setValue(60);
+        slider->setSliderDown(true);
+        for (const int key : {20, 50, 70, 90, 40})
+            slider->setValue(key);
+        slider->setSliderDown(false);
+        QCOMPARE(shown("arp.keyHigh"), 90);
+        QVERIFY(agrees());
+        find<QAction>("undo")->trigger();
+        QCOMPARE(shown("arp.keyLow"), 0);
+        QCOMPARE(shown("arp.keyHigh"), 60);
+        QVERIFY(agrees());
+    }
+
+    void followsEffects()
+    {
+        click("read");
+        control<QSpinBox>("fxB.feedback")->setValue(33);
+        control<QSpinBox>("fxB.delay")->setValue(20); // this algorithm has none
+        QCOMPARE(shown("fxB.delay"), 0);
+        auto *algorithm = control<QComboBox>("fxB.algorithm");
+        algorithm->setCurrentText("Delay");
+        QCOMPARE(shown("fxB.delay"), 50);
+        control<QSpinBox>("fxB.delay")->setValue(20);
+        algorithm->setCurrentText("Delay Stereo");
+        control<QSpinBox>("fxB.feedback")->setValue(34);
+        QVERIFY(agrees());
+        QCOMPARE(shown("fxB.delay"), 20);
+        algorithm->setCurrentText("Chorus 1");
+        QCOMPARE(shown("fxB.delay"), 0);
+        QVERIFY(agrees());
+        find<QAction>("undo")->trigger();
+        QCOMPARE(shown("fxB.delay"), 20);
+        QVERIFY(agrees());
+    }
+
+    void savesFiles()
+    {
+        QTemporaryDir dir;
+        click("read");
+        control<QSpinBox>("layer1.volume")->setValue(-5);
+        QVERIFY(window_->saveFile(dir.filePath("one.syx")));
+        control<QSpinBox>("layer1.volume")->setValue(-6);
+        QVERIFY(window_->openFile(dir.filePath("one.syx")));
+        QCOMPARE(shown("layer1.volume"), -5);
+        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 20000);
+        // As many as a bank of the synth has, changed and saved.
+        QByteArray bank;
+        QFile one(dir.filePath("one.syx")), many(dir.filePath("many.syx"));
+        QVERIFY(one.open(QIODevice::ReadOnly) && many.open(QIODevice::WriteOnly));
+        many.write(one.readAll().repeated(128));
+        many.close();
+        QVERIFY(window_->openFile(many.fileName()));
+        QCOMPARE(find<QListWidget>("bankVoices")->count(), 128);
+        emit find<QListWidget>("bankVoices")->itemActivated(find<QListWidget>("bankVoices")->item(3));
+        QTRY_VERIFY_WITH_TIMEOUT(find<QPushButton>("read")->isEnabled(), 20000);
+        control<QSpinBox>("layer1.volume")->setValue(-7);
+        QVERIFY(window_->saveBankFile(dir.filePath("changed.syx")));
+        QVERIFY(window_->openFile(dir.filePath("changed.syx")));
+        QCOMPARE(find<QListWidget>("bankVoices")->count(), 128);
+        // The library takes them too.
+        window_->openLibrary(dir.filePath("library.sqlite"));
+        window_->importVoices({dir.filePath("changed.syx")});
+        QVERIFY2(message().startsWith("Imported 2 new voices"), qPrintable(message()));
+        window_.reset(); // closes the library before its folder goes
+    }
+
+    void switchesSynths()
+    {
+        window_.reset();
+        QTemporaryDir dir;
+        QSettings settings(dir.filePath("s.ini"), QSettings::IniFormat);
+        settings.setValue("midi/channel", 4); // from before there were several synths
+        const DriverFactory yamaha = [this](int channel, int) {
+            return std::make_unique<Yamaha4OpDriver>(tx81z_, channel);
+        };
+        QStringList titles;
+        QList<int> channels;
+        const auto created = [&](MainWindow &w) {
+            titles << w.windowTitle();
+            channels << w.findChild<QSpinBox *>("channel")->value();
+            auto *id = w.findChild<QSpinBox *>("deviceId");
+            QTimer::singleShot(0, &w, [&, id, window = &w] {
+                switch (titles.size())
+                {
+                case 1:
+                    window->findChild<QSpinBox *>("channel")->setValue(6);
+                    window->findChild<QAction *>("emu.proteus2000")->trigger();
+                    break;
+                case 2:
+                    id->setValue(18); // only this synth has one
+                    window->findChild<QSpinBox *>("channel")->setValue(2);
+                    window->findChild<QAction *>("yamaha.tx81z")->trigger();
+                    break;
+                default:
+                    window->close();
+                }
+            });
+        };
+        runWindows({{tx81z_, yamaha}, {device_, makeDriver_}}, backend_, settings, dir.filePath("library.sqlite"),
+                   created);
+        QCOMPARE(titles.size(), 3);
+        QCOMPARE(channels, QList<int>({5, 6, 6})); // a new synth starts with the last connection
+        QVERIFY(titles[0].contains("TX81Z") && titles[1].contains("Proteus 2000") && titles[2].contains("TX81Z"));
+        QCOMPARE(settings.value("emu.proteus2000/deviceId").toInt(), 18);
+    }
+};
+
+QTEST_MAIN(TestUiProteus)
+#include "test_ui_proteus.moc"

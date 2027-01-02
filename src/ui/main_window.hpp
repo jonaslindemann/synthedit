@@ -40,6 +40,13 @@ public:
     void saveSettings(QSettings &settings) const;
     void setTheme(Theme theme);
 
+    // Offers other synths in the menu. Choosing one closes this window; nextSynth is then its id.
+    void offerSynths(const std::vector<std::shared_ptr<const synth::DeviceDescription>> &synths);
+    const QString &nextSynth() const
+    {
+        return nextSynth_;
+    }
+
     // Return false if the file cannot be read or written; the reason is shown.
     // A file with several voices opens in the bank panel.
     bool openFile(const QString &path);
@@ -84,6 +91,9 @@ private:
     std::vector<ParameterWidget *> widgets_; // same order as device_->parameters
     QComboBox *in_, *out_;
     QSpinBox *channel_;
+    QSpinBox *deviceId_ = nullptr; // only for synths that have one
+    QMenu *synthMenu_;
+    QString nextSynth_;
     QDialog *midiDialog_;
     QPushButton *midiButton_ = nullptr; // shows the connection and opens the dialog
     QPushButton *read_, *send_, *saveButton_, *compareButton_;

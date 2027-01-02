@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <random>
 
 #include "cli_ports.hpp"
 #include "devices/proteus2000_driver.hpp"
@@ -379,6 +380,23 @@ int edit(const Options &o, bool every)
     };
     const auto before = read();
     auto wanted = before;
+    // wanted also gets what the synth changes by itself.
+    const auto change = [&](const ParameterDef &d, int raw) {
+        wanted = driver.edited(wanted, d, raw);
+        enqueueEdit(driver, sender, wanted, d);
+    };
+    const auto compare = [&] {
+        const auto after = read();
+        int wrong = 0;
+        for (const auto &d : all)
+            if (after.get(d) != wanted.get(d))
+            {
+                ++wrong;
+                std::cout << d.id << ": expected " << wanted.get(d) << ", is " << after.get(d) << "\n";
+            }
+        wanted = after;
+        return wrong;
+    };
     if (every)
     {
         for (const auto &d : all)
@@ -387,26 +405,32 @@ int edit(const Options &o, bool every)
             const int now = before.get(d);
             const int limit = d.max > 1000 ? 1 : d.values.empty() ? d.max : d.values.back();
             const int next = d.name.ends_with("ROM") ? now : now == limit ? d.valueOfLabel(0) : limit;
-            wanted.set(d, next);
-            sender.enqueue(driver.encodeParameterChange(wanted, d));
+            change(d, next);
         }
-        const auto after = read();
-        int wrong = 0;
+        int wrong = compare();
+        std::cout << all.size() << " parameters changed one by one, " << wrong << " not as expected\n";
+        // Those that make the synth change others, again in any order.
+        std::vector<const ParameterDef *> linked;
         for (const auto &d : all)
-            if (after.get(d) != wanted.get(d))
-            {
-                ++wrong;
-                std::cout << d.id << ": sent " << wanted.get(d) << ", is " << after.get(d) << "\n";
-            }
-        std::cout << all.size() << " parameters changed one by one, " << wrong << " not as sent\n";
+            if (driver.editKey(d) != d.id || d.id.starts_with("fx"))
+                linked.push_back(&d);
+        std::mt19937 random(1);
+        for (int i = 0; i < 400; ++i)
+        {
+            const auto &d = *linked[random() % linked.size()];
+            change(d, d.min + static_cast<int>(random() % static_cast<unsigned>(d.max - d.min + 1)));
+        }
+        const int more = compare();
+        std::cout << "400 random changes of " << linked.size() << " linked parameters, " << more
+                  << " not as expected\n";
+        wrong += more;
         for (auto &message : driver.encodeEditBuffer(before))
             sender.enqueue(std::move(message));
         const bool restored = differences(before, read()).empty();
         std::cout << (restored ? "The preset is back as it was\n" : "Select the preset again on the synth\n");
         return wrong == 0 && restored ? 0 : 1;
     }
-    wanted.set(*p, value);
-    sender.enqueue(driver.encodeParameterChange(wanted, *p));
+    change(*p, value);
     const auto after = read();
     std::cout << before.name() << ": " << p->id << " was " << p->display(before.get(*p)) << ", is "
               << p->display(after.get(*p)) << "\n";

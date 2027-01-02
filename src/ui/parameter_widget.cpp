@@ -4,7 +4,51 @@
 #include <QHBoxLayout>
 #include <QSignalBlocker>
 
+#include "core/midi_session.hpp"
 #include "knob.hpp"
+
+namespace {
+
+// Shows the names that some values have.
+class NumberBox : public QSpinBox {
+public:
+    explicit NumberBox(const synth::ParameterDef &def) : def_(def)
+    {}
+
+protected:
+    QString textFromValue(int shown) const override
+    {
+        return QString::fromStdString(def_.display(shown - def_.displayOffset));
+    }
+    int valueFromText(const QString &text) const override
+    {
+        try
+        {
+            return synth::parseDisplayValue(def_, text.trimmed().toStdString()) + def_.displayOffset;
+        } catch (const std::invalid_argument &)
+        {
+            return value();
+        }
+    }
+    QValidator::State validate(QString &text, int &position) const override
+    {
+        if (def_.names.empty())
+            return QSpinBox::validate(text, position);
+        try
+        {
+            synth::parseDisplayValue(def_, text.trimmed().toStdString());
+            return QValidator::Acceptable;
+        } catch (const std::invalid_argument &)
+        {
+            return QValidator::Intermediate; // perhaps the beginning of a name
+        }
+    }
+
+private:
+    synth::ParameterDef def_;
+};
+
+} // namespace
 
 int ParameterWidget::newGesture()
 {
@@ -49,7 +93,7 @@ ParameterWidget::ParameterWidget(const synth::ParameterDef &def, Style style, QW
             connect(slider_, &QAbstractSlider::valueChanged, this, [this](int raw) { emit edited(raw, gesture_); });
             layout->addWidget(slider_, knob ? 0 : 1, knob ? Qt::AlignCenter : Qt::Alignment());
         }
-        spin_ = new QSpinBox;
+        spin_ = new NumberBox(def);
         spin_->setRange(def.min + displayOffset_, def.max + displayOffset_);
         if (knob)
         {
@@ -65,7 +109,11 @@ ParameterWidget::ParameterWidget(const synth::ParameterDef &def, Style style, QW
             // Same width for every range, so that the sliders line up.
             QSpinBox widest;
             widest.setRange(-99, 99);
-            spin_->setMinimumWidth(widest.sizeHint().width());
+            int width = widest.sizeHint().width();
+            const int frame = width - widest.fontMetrics().horizontalAdvance("-99");
+            for (const auto &[raw, text] : def.names)
+                width = std::max(width, frame + widest.fontMetrics().horizontalAdvance(QString::fromStdString(text)));
+            spin_->setMinimumWidth(width);
         }
         spin_->setKeyboardTracking(false); // typing 80 must not send 8 first
         connect(spin_, &QSpinBox::valueChanged, this, [this](int shown) { emit edited(shown - displayOffset_, 0); });

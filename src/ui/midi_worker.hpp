@@ -8,7 +8,8 @@
 
 struct Connection {
     std::string in, out;
-    int channel = 0; // 0-15
+    int channel = 0;  // 0-15
+    int deviceId = 0; // only for synths that have one
     bool operator==(const Connection &) const = default;
 };
 

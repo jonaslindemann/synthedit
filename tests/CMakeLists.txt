@@ -17,10 +17,11 @@ add_test(NAME proteus2000 COMMAND test_proteus2000
 
 if(Qt6_FOUND)
   qt_standard_project_setup()
-  foreach(name library ui)
+  foreach(name library ui ui_proteus)
     qt_add_executable(test_${name} test_${name}.cpp)
     target_link_libraries(test_${name} PRIVATE synthedit_ui Qt6::Test)
-    target_compile_definitions(test_${name} PRIVATE TX81Z_JSON="${device}")
+    target_compile_definitions(test_${name} PRIVATE TX81Z_JSON="${device}"
+      PROTEUS2000_JSON="${PROJECT_SOURCE_DIR}/src/devices/proteus2000.json")
     add_test(NAME ${name} COMMAND test_${name})
     # Uses the Qt installation directly and opens no windows.
     set_tests_properties(${name} PROPERTIES

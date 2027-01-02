@@ -32,7 +32,7 @@ int main(int argc, char **argv)
     auto device = std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(in)));
 
     DriverRegistry registry;
-    registry.add("yamaha4op", [](auto d, int ch) { return std::make_unique<Yamaha4OpDriver>(std::move(d), ch); });
+    registry.add("yamaha4op", [](auto d, int ch, int) { return std::make_unique<Yamaha4OpDriver>(std::move(d), ch); });
     auto driver = registry.create(device, 0);
 
     // No two parameters may share a byte.

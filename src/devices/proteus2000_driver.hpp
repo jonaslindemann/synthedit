@@ -36,16 +36,81 @@ public:
         const int layer = d.offset < kLayers ? -1 : static_cast<int>((d.offset - kLayers) / kLayerSize);
         // With a new algorithm, the synth loads other values for some settings of the effect. Send
         // those of the patch along, so that both stay the same.
-        const auto value = [&](int number) {
-            return p2k::signedWord(p.block(kBlock), d.offset + 2 * static_cast<std::size_t>(number - d.number));
-        };
+        const auto value = [&](int number) { return p2k::signedWord(p.block(kBlock), offsetOf(number, d)); };
         if (d.number == kEffectA)
             return p2k::editBufferEdit(deviceId_, layer,
                                        {kEffectA, value(kEffectA), 1154, value(1154), 1155, value(1155)});
         if (d.number == kEffectB)
             return p2k::editBufferEdit(
                 deviceId_, layer, {kEffectB, value(kEffectB), 1161, value(1161), 1162, value(1162), 1163, value(1163)});
+        // Limits and fades influence each other in the synth (see edited), so always send them
+        // together. Then the order of the edits does not matter.
+        if (const auto *limits = limitsWith(d.number))
+        {
+            std::vector<int> edits;
+            for (const int number : {limits->low, limits->high, limits->lowFade, limits->highFade})
+                if (number)
+                    edits.insert(edits.end(), {number, value(number)});
+            return p2k::editBufferEdit(deviceId_, layer, edits);
+        }
         return p2k::editBufferEdit(deviceId_, layer, {d.number, p.get(d)});
+    }
+
+    // The synth loads the settings of a new algorithm a little later, often after it has taken
+    // those of the patch. At 60 ms they always stayed.
+    FollowUp followUp(const Patch &p, const ParameterDef &d) const override
+    {
+        std::vector<int> edits;
+        const int settings = d.number == kEffectA ? 2 : d.number == kEffectB ? 3 : 0;
+        for (int number = d.number + 1; number <= d.number + settings; ++number)
+            edits.insert(edits.end(), {number, p2k::signedWord(p.block(kBlock), offsetOf(number, d))});
+        if (edits.empty())
+            return {};
+        return {p2k::editBufferEdit(deviceId_, -1, edits), Millis(120)};
+    }
+
+    std::string editKey(const ParameterDef &d) const override
+    {
+        // Settings of the effect that are changed later must be sent after the algorithm.
+        if (d.number == kEffectA || d.number == kEffectB)
+            return "";
+        if (const auto *limits = limitsWith(d.number))
+            return "limits at " + std::to_string(offsetOf(limits->low, d));
+        return d.id;
+    }
+
+    Patch edited(Patch p, const ParameterDef &d, int value) const override
+    {
+        p.restore(d, value);
+        auto data = p.block(kBlock);
+        const auto get = [&](int number) { return p2k::signedWord(data, offsetOf(number, d)); };
+        const auto set = [&](int number, int v) {
+            data[offsetOf(number, d)] = static_cast<std::uint8_t>(v & 0x7F);
+            data[offsetOf(number, d) + 1] = static_cast<std::uint8_t>(v >> 7 & 0x7F);
+        };
+        if (const auto *limits = limitsWith(d.number))
+        {
+            // One limit pushes the other along; the fades must fit in between.
+            if (d.number == limits->low)
+                set(limits->high, std::max(get(limits->high), get(limits->low)));
+            else
+                set(limits->low, std::min(get(limits->high), get(limits->low)));
+            for (const int fade : {limits->lowFade, limits->highFade})
+                if (fade)
+                    set(fade, std::min(get(fade), get(limits->high) - get(limits->low)));
+        }
+        if (d.number >= kEffectB && d.number <= kDelayB)
+        {
+            // Only some algorithms have a delay time; with the others it is always 0. When the
+            // effect gets one, start with the synth's default: 0 would be no delay.
+            const int i = get(kEffectB) - kFirstDelay;
+            if (i < 0 || i >= static_cast<int>(kDelays.size()))
+                set(kDelayB, 0);
+            else if (d.number == kEffectB && get(kDelayB) == 0)
+                set(kDelayB, kDelays[static_cast<std::size_t>(i)]);
+        }
+        p.setBlock(kBlock, data);
+        return p;
     }
 
     std::unique_ptr<DumpReceiver> makeReceiver() const override
@@ -109,7 +174,38 @@ public:
     }
 
 private:
-    static constexpr int kEffectA = 1153, kEffectB = 1160; // their algorithms
+    static constexpr int kEffectA = 1153, kEffectB = 1160;                     // their algorithms
+    static constexpr int kDelayB = 1163, kFirstDelay = 18;                     // the first algorithm with a delay time
+    static constexpr std::array kDelays{50, 60, 80, 80, 40, 24, 50, 100, 100}; // defaults, from there on
+
+    // Parameter numbers; 0: does not exist.
+    struct Limits {
+        int low, high, lowFade = 0, highFade = 0;
+    };
+    static constexpr std::array<Limits, 8> kLimits{{{1413, 1415, 1414, 1416}, // layer: keys
+                                                    {1417, 1419, 1418, 1420}, // velocity
+                                                    {1421, 1423, 1422, 1424}, // realtime crossfade
+                                                    {1039, 1040},             // arpeggiator: keys
+                                                    {1286, 1287},             // link 1: keys
+                                                    {1288, 1289},             // velocity
+                                                    {1295, 1296},             // link 2
+                                                    {1297, 1298}}};
+
+    static const Limits *limitsWith(int number)
+    {
+        for (const auto &l : kLimits)
+            if (number && (number == l.low || number == l.high || number == l.lowFade || number == l.highFade))
+                return &l;
+        return nullptr;
+    }
+
+    // Where a parameter is that belongs to the same limits or effect as d: they are in the order
+    // of their numbers.
+    static std::size_t offsetOf(int number, const ParameterDef &d)
+    {
+        return d.offset + 2 * static_cast<std::size_t>(number - d.number);
+    }
+
     static constexpr const char *kBlock = "preset";
     static constexpr std::array<int, p2k::PresetDump::kSections> kCounts{52, 19, 16, 20, 4, 31, 3, 10, 42, 72};
     static constexpr std::size_t kLayers = 230, kLayerSize = 316; // where the layers start, bytes of each

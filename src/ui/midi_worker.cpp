@@ -30,7 +30,7 @@ bool MidiWorker::connectPorts(const Connection &connection)
         return false;
     flush();
     disconnectPorts();
-    driver_ = makeDriver_(connection.channel);
+    driver_ = makeDriver_(connection.channel, connection.deviceId);
     transport_ = backend_.open(connection.in, connection.out, inbox_);
     sender_ = std::make_unique<PacedSender>(*transport_, driver_->description().messageGap);
     connection_ = connection;
@@ -45,6 +45,10 @@ bool MidiWorker::check(const FetchResult &result)
         emit failed(tr("The data was not received correctly: %1.").arg(QString::fromStdString(result.error)));
     else if (result.incomplete)
         emit failed(tr("Only part of the data arrived. Try again."));
+    else if (driver_->description().deviceIds > 0)
+        emit failed(tr("No answer from the synth. Check the ports, that its device ID is %1, and that MIDI In and Out "
+                       "are both connected.")
+                        .arg(connection_.deviceId));
     else
         emit failed(tr("No answer from the synth. Check the ports, that its receive channel is %1, and that MIDI In "
                        "and Out are both connected.")
@@ -172,8 +176,7 @@ void MidiWorker::sendParameter(const Patch &patch, int index)
 {
     if (!sender_)
         return;
-    const auto &p = patch.device().parameters.at(static_cast<std::size_t>(index));
-    sender_->enqueue(driver_->encodeParameterChange(patch, p), p.id);
+    enqueueEdit(*driver_, *sender_, patch, patch.device().parameters.at(static_cast<std::size_t>(index)));
     if (!timer_.isActive())
         timer_.start();
 }

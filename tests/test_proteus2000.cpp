@@ -88,11 +88,19 @@ void testDriver(const Device &device)
     for (const auto &p : device->parameters)
     {
         const int value = p.values.empty() ? p.max : p.values.back();
-        wanted.set(p, wanted.get(p) == value ? p.min : value);
+        // Together with what the synth changes by itself.
+        wanted = driver.edited(wanted, p, wanted.get(p) == value ? p.min : value);
         synth.send(driver.encodeParameterChange(wanted, p));
     }
     CHECK(differences(wanted, synth.patch).empty() && differences(wanted, synth.heard).empty());
     CHECK(synth.editsOfStoredPresets == 0);
+
+    // The settings of the effect are sent again, because the synth may load others.
+    synth.loadsLate = true;
+    wanted = driver.edited(wanted, device->parameter("fxA.algorithm"), 7);
+    enqueueEdit(driver, sender, wanted, device->parameter("fxA.algorithm"));
+    const auto effect = read();
+    CHECK(effect.patch && effect.patch->get("fxA.decay") != 64 && differences(wanted, *effect.patch).empty());
 
     // A whole preset, then an edit that must be heard.
     wanted.setName("sfx:Sent");
@@ -111,7 +119,7 @@ void testDriver(const Device &device)
         closed.insert(closed.end(), m.begin(), m.end());
     }
     file.insert(file.end(), closed.begin(), closed.end());
-    const auto makeDriver = [&](int id) { return std::make_unique<Proteus2000Driver>(device, id); };
+    const auto makeDriver = [&](int ch, int id) { return std::make_unique<Proteus2000Driver>(device, id, ch); };
     const auto loaded = decodeVoicesFromAnyDevice(makeDriver, file);
     CHECK(loaded.size() == 2 && differences(loaded[0], wanted).empty() && differences(loaded[1], wanted).empty());
 
@@ -199,15 +207,15 @@ void testDescription(const Device &device, const char *ranges)
         CHECK(std::set(p.labels.begin(), p.labels.end()).size() == p.labels.size());
         CHECK(std::set(p.values.begin(), p.values.end()).size() == p.values.size());
     }
-    CHECK(used.size() == 107 + 4 * 158); // the whole preset but the name
+    CHECK(used.size() == 107 + 4 * 157); // the whole preset but the name
 
     Patch patch(device);
     const auto &volume = device->parameter("layer3.volume");
     patch.set(volume, -96);
     CHECK(patch.get(volume) == -96 && patch.block("preset")[volume.offset] == 0x20);
     CHECK(patch.block("preset")[volume.offset + 1] == 0x7F);
-    CHECK(device->parameter("layer4.cord23.amount").offset == 1492);
-    CHECK(device->parameter("layer2.cord5.source").group == "Cord 5");
+    CHECK(device->parameter("layer4.cord24.amount").offset == 1492);
+    CHECK(device->parameter("layer2.cord6.source").group == "Cord 6");
 
     const auto &filter = device->parameter("layer1.filter.type");
     CHECK(filter.labels.size() == 51 && filter.display(127) == "Off" && filter.display(163) == "KlangKling 12 SFX");

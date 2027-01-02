@@ -1,6 +1,7 @@
 qt_standard_project_setup()
 
 add_library(synthedit_ui STATIC
+  application.cpp application.hpp
   controller_port.cpp controller_port.hpp
   fm_controller.cpp fm_controller.hpp
   fm_page.cpp fm_page.hpp
@@ -21,7 +22,7 @@ if(WIN32)
   qt_add_executable(synthedit WIN32 main.cpp)
   target_link_libraries(synthedit PRIVATE synthedit_ui synthmidi)
   qt_add_resources(synthedit descriptions PREFIX / BASE ${PROJECT_SOURCE_DIR}/src/devices
-    FILES ${PROJECT_SOURCE_DIR}/src/devices/tx81z.json)
+    FILES ${PROJECT_SOURCE_DIR}/src/devices/tx81z.json ${PROJECT_SOURCE_DIR}/src/devices/proteus2000.json)
   set_target_properties(synthedit PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
   # Copy the Qt DLLs next to the program so that it starts by double-clicking.
   add_custom_command(TARGET synthedit POST_BUILD

@@ -177,6 +177,15 @@ inline FetchResult fetchEditBuffer(const SynthDriver &driver, PacedSender &sende
     return fetchDump(driver.requestEditBuffer(), *driver.makeReceiver(), sender, inbox, timeout);
 }
 
+// Sends the value that a parameter has in the patch.
+inline void enqueueEdit(const SynthDriver &driver, PacedSender &sender, const Patch &patch, const ParameterDef &p)
+{
+    auto after = driver.followUp(patch, p);
+    sender.enqueue(driver.encodeParameterChange(patch, p), driver.editKey(p), after.delay);
+    if (!after.data.empty())
+        sender.enqueue(std::move(after.data));
+}
+
 // Reads all voices of a bank. The edit buffer is not touched.
 inline FetchResult fetchBank(const SynthDriver &driver, PacedSender &sender, SysexInbox &inbox, std::size_t bank,
                              Millis timeout)
@@ -299,16 +308,17 @@ inline std::vector<Patch> decodeVoices(const SynthDriver &driver, std::span<cons
     return voices;
 }
 
-using DriverFactory = std::function<std::unique_ptr<SynthDriver>(int deviceId)>;
+// channel: 0-15. deviceId: only for synths that have one, see DeviceDescription::deviceIds.
+using DriverFactory = std::function<std::unique_ptr<SynthDriver>(int channel, int deviceId)>;
 
-// Same, for a file that may come from a synth on any device id (channel).
+// Same, for a file that may come from a synth on any channel. Receivers take all device ids.
 inline std::vector<Patch> decodeVoicesFromAnyDevice(const DriverFactory &makeDriver,
                                                     std::span<const std::uint8_t> sysex)
 {
-    for (int id = 0; id < 16; ++id)
+    for (int channel = 0; channel < 16; ++channel)
         try
         {
-            return decodeVoices(*makeDriver(id), sysex);
+            return decodeVoices(*makeDriver(channel, 0), sysex);
         } catch (const NoDumpError &)
         {}
     throw NoDumpError("no complete voice dump found");

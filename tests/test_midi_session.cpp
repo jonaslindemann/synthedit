@@ -144,7 +144,7 @@ int main(int argc, char **argv)
     CHECK(throws<Error>([&] { decodeVoices(driver, Bytes{}); }));
 
     // ... unless any channel will do.
-    const DriverFactory anyDriver = [&](int id) { return std::make_unique<Yamaha4OpDriver>(device, id); };
+    const DriverFactory anyDriver = [&](int ch, int) { return std::make_unique<Yamaha4OpDriver>(device, ch); };
     CHECK(differences(decodeVoicesFromAnyDevice(anyDriver, file).at(0), loaded).empty());
     CHECK(throws<Error>([&] { decodeVoicesFromAnyDevice(anyDriver, bad); }));
     CHECK(throws<NoDumpError>([&] { decodeVoicesFromAnyDevice(anyDriver, std::span(file).first(41)); }));

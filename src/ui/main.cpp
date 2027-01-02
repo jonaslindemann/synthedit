@@ -3,9 +3,10 @@
 #include <QMessageBox>
 #include <QStandardPaths>
 
-#include "main_window.hpp"
-#include "midi/winmm_backend.hpp"
+#include "application.hpp"
+#include "devices/proteus2000_driver.hpp"
 #include "devices/yamaha4op_driver.hpp"
+#include "midi/winmm_backend.hpp"
 
 int main(int argc, char **argv)
 {
@@ -14,25 +15,29 @@ int main(int argc, char **argv)
     QApplication::setApplicationName("synthedit");
     try
     {
-        QFile file(":/tx81z.json");
-        if (!file.open(QIODevice::ReadOnly))
-            throw std::runtime_error("missing device description");
-        const auto device = std::make_shared<const synth::DeviceDescription>(
-            synth::DeviceDescription::fromJson(nlohmann::json::parse(file.readAll().toStdString())));
         synth::DriverRegistry registry;
-        registry.add("yamaha4op", [](auto d, int channel) {
+        registry.add("yamaha4op", [](auto d, int channel, int) {
             return std::make_unique<synth::Yamaha4OpDriver>(std::move(d), channel);
         });
+        registry.add("proteus2000", [](auto d, int channel, int deviceId) {
+            return std::make_unique<synth::Proteus2000Driver>(std::move(d), deviceId, channel);
+        });
 
-        MainWindow window(device, [&](int channel) { return registry.create(device, channel); }, synth::winmmBackend());
+        std::vector<SynthChoice> synths;
+        for (const auto *name : {":/tx81z.json", ":/proteus2000.json"})
+        {
+            QFile file(name);
+            if (!file.open(QIODevice::ReadOnly))
+                throw std::runtime_error("missing device description");
+            const auto device = std::make_shared<const synth::DeviceDescription>(
+                synth::DeviceDescription::fromJson(nlohmann::json::parse(file.readAll().toStdString())));
+            synths.push_back({device, [device, registry](int channel, int deviceId) {
+                                  return registry.create(device, channel, deviceId);
+                              }});
+        }
         QSettings settings;
-        window.loadSettings(settings);
-        window.openLibrary(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/library.sqlite");
-        window.show();
-        const int result = QApplication::exec();
-
-        window.saveSettings(settings);
-        return result;
+        return runWindows(synths, synth::winmmBackend(), settings,
+                          QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/library.sqlite");
     } catch (const std::exception &e)
     {
         QMessageBox::critical(nullptr, "synthedit", QString::fromStdString(e.what()));

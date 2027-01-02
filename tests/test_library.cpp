@@ -55,7 +55,7 @@ private slots:
     {
         std::ifstream in(TX81Z_JSON);
         device_ = std::make_shared<const DeviceDescription>(DeviceDescription::fromJson(nlohmann::json::parse(in)));
-        makeDriver_ = [d = device_](int ch) { return std::make_unique<Yamaha4OpDriver>(d, ch); };
+        makeDriver_ = [d = device_](int ch, int) { return std::make_unique<Yamaha4OpDriver>(d, ch); };
     }
     void init()
     {
@@ -69,8 +69,8 @@ private slots:
         bank[4] = voice("bass 100%", 2);
         bank[5] = Patch(device_); // impossible release rates
         write("files/sub/Bank.SYX", {FakeTx81z::packBank(bank, 5)});
-        write("files/single.syx", makeDriver_(0)->encodeEditBuffer(voice("Organ", 3)));
-        write("files/renamed.syx", makeDriver_(0)->encodeEditBuffer(voice("My Organ", 3)));
+        write("files/single.syx", makeDriver_(0, 0)->encodeEditBuffer(voice("Organ", 3)));
+        write("files/renamed.syx", makeDriver_(0, 0)->encodeEditBuffer(voice("My Organ", 3)));
         write("files/empty.syx", {});
         write("files/readme.txt", {});
         {
@@ -132,7 +132,7 @@ private slots:
         QCOMPARE(names(library.find("", true)), QStringList{"Mine"});
 
         // Importing the same sound keeps the entry.
-        write("files/mine.syx", makeDriver_(0)->encodeEditBuffer(voice("In file", 7)));
+        write("files/mine.syx", makeDriver_(0, 0)->encodeEditBuffer(voice("In file", 7)));
         QCOMPARE(library.import({dir_->filePath("files")}, makeDriver_).known, 1);
         QCOMPARE(names(library.find("file", true)), QStringList{"Mine"});
 

@@ -1,13 +1,17 @@
 #include "patch_editor.hpp"
 
-#include <map>
-
 #include "core/midi_session.hpp"
 
 class PatchEditor::SetValue final : public QUndoCommand {
 public:
-    SetValue(PatchEditor &editor, int index, int before, int after, int gesture)
-        : editor_(editor), changes_{{index, {before, after}}}, gesture_(gesture)
+    struct Change {
+        int before, after;
+    };
+    using Changes = std::map<int, Change>; // by index
+
+    // index: what the user changed
+    SetValue(PatchEditor &editor, int index, Changes changes, int gesture)
+        : editor_(editor), changes_(std::move(changes)), gesture_(gesture)
     {
         const auto &p = editor.patch_->device().parameters.at(static_cast<std::size_t>(index));
         setText(QString::fromStdString(p.group + " " + p.name));
@@ -42,10 +46,7 @@ public:
 
 private:
     PatchEditor &editor_;
-    struct Change {
-        int before, after;
-    };
-    std::map<int, Change> changes_; // by index; a drag can change several parameters
+    Changes changes_; // a drag can change several parameters
     int gesture_;
 };
 
@@ -108,9 +109,25 @@ void PatchEditor::setValue(int index, int raw, int gesture)
 {
     if (!patch_)
         return;
-    const int before = patch_->get(patch_->device().parameters.at(static_cast<std::size_t>(index)));
-    if (raw != before)
-        undo_.push(new SetValue(*this, index, before, raw, gesture));
+    const auto &all = patch_->device().parameters;
+    const auto &p = all.at(static_cast<std::size_t>(index));
+    const int before = patch_->get(p);
+    if (raw == before)
+        return;
+    SetValue::Changes changes;
+    if (edited)
+    {
+        const auto after = edited(*patch_, p, raw);
+        for (std::size_t i = 0; i < all.size(); ++i)
+            if (const int old = patch_->get(all[i]), now = after.get(all[i]); old != now)
+                changes[static_cast<int>(i)] = {old, now};
+    }
+    else
+        changes[index] = {before, raw};
+    if (!changes.contains(index))
+        emit valueRefused(index, before);
+    if (!changes.empty())
+        undo_.push(new SetValue(*this, index, std::move(changes), gesture));
 }
 
 void PatchEditor::setName(const std::string &name)

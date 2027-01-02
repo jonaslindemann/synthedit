@@ -26,6 +26,8 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include <set>
+
 using namespace synth;
 
 namespace {
@@ -121,6 +123,10 @@ MainWindow::MainWindow(std::shared_ptr<const DeviceDescription> device, DriverFa
             QMetaObject::invokeMethod(
                 worker_, [w = worker_, patch = *editor_.patch(), index] { w->sendParameter(patch, index); });
     });
+    editor_.edited = [driver = std::shared_ptr<SynthDriver>(makeDriver_(0, 0))](
+                         const Patch &patch, const ParameterDef &p, int raw) { return driver->edited(patch, p, raw); };
+    connect(&editor_, &PatchEditor::valueRefused, this,
+            [this](int index, int raw) { showValue(static_cast<std::size_t>(index), raw); });
     connect(&editor_, &PatchEditor::nameChanged, this, [this] {
         name_->setText(QString::fromStdString(editor_.patch()->name()));
         keepEditInBank();
@@ -309,6 +315,14 @@ void MainWindow::buildMidiDialog()
     form->addRow(tr("&Input, from the synth:"), in_);
     form->addRow(tr("&Output, to the synth:"), out_);
     form->addRow(tr("&Channel:"), channel_);
+    if (device_->deviceIds > 0)
+    {
+        deviceId_ = new QSpinBox;
+        deviceId_->setObjectName("deviceId");
+        deviceId_->setRange(0, device_->deviceIds - 1);
+        deviceId_->setToolTip(tr("As set in the synth's MIDI menu. It is not the channel."));
+        form->addRow(tr("&Device ID:"), deviceId_);
+    }
     if (backend_.openRaw && device_->driver == "yamaha4op")
     {
         controllerOn_ = new QCheckBox(tr("&Use Launch Control XL 3"));
@@ -536,11 +550,16 @@ QWidget *MainWindow::buildBankTab()
     bankPages_ = new QStackedWidget;
     auto *empty = new QWidget;
     auto *layout = new QVBoxLayout(empty);
-    auto *text = new QLabel(tr("The voices stored in the synth appear here."));
+    const bool readable = readableBank().has_value();
+    auto *text = new QLabel(readable ? tr("The voices stored in the synth appear here.")
+                                     : tr("The voices of a file with several voices appear here."));
     text->setWordWrap(true);
     layout->addWidget(text);
     auto *read = new QPushButton(tr("Read bank from synth"));
     connect(read, &QPushButton::clicked, readBank_, &QAction::trigger);
+    read->setVisible(readable);
+    for (auto *action : {readBank_, writeBank_, initBank_})
+        action->setVisible(readable);
     layout->addWidget(read);
     auto *open = new QPushButton(tr("Open bank file..."));
     connect(open, &QPushButton::clicked, open_, &QAction::trigger);
@@ -596,7 +615,7 @@ void MainWindow::showBankMenu(const QPoint &position)
     menu->popup(bankList_->viewport()->mapToGlobal(position));
 }
 
-// Banks that the synth cannot send: their voices are loaded one by one.
+// Banks that the synth cannot send: their voices are loaded one by one. Only those with known names.
 QWidget *MainWindow::buildPresetTab()
 {
     auto *content = new QWidget;
@@ -620,9 +639,9 @@ QWidget *MainWindow::buildPresetTab()
             presetList_->addItem(text);
         }
     });
-    const auto driver = makeDriver_(0);
+    const auto driver = makeDriver_(0, 0);
     for (std::size_t i = 0; i < device_->banks.size(); ++i)
-        if (driver->requestBank(i).empty())
+        if (driver->requestBank(i).empty() && !device_->banks[i].voices.empty())
             presetBank_->addItem(tr("Bank %1").arg(QString::fromStdString(device_->banks[i].name)),
                                  static_cast<int>(i));
     connect(presetList_, &QListWidget::itemClicked, this, &MainWindow::loadPreset);
@@ -657,7 +676,7 @@ std::size_t MainWindow::presetBank() const
 // The bank that the synth can send and receive, if any.
 std::optional<std::size_t> MainWindow::readableBank() const
 {
-    const auto driver = makeDriver_(0);
+    const auto driver = makeDriver_(0, 0);
     for (std::size_t i = 0; i < device_->banks.size(); ++i)
         if (!driver->requestBank(i).empty())
             return i;
@@ -1040,7 +1059,8 @@ void MainWindow::loadLibraryVoice(qint64 id)
 }
 
 // One tab per page and one box per group, in the order of the description. Parameters
-// on a page made for the synth are left out of these.
+// on a page made for the synth are left out of these. Many boxes are put below each other, in
+// columns of about the same height.
 QWidget *MainWindow::buildPages()
 {
     auto *tabs = new QTabWidget;
@@ -1058,7 +1078,17 @@ QWidget *MainWindow::buildPages()
         connect(fmPage_, &FmPage::edited, &editor_, &PatchEditor::setValue);
         addTab(fmPage_, tr("Editor"));
     }
-    std::map<std::string, QHBoxLayout *> pages;
+    std::map<std::string, std::set<std::string>> groupsOf;
+    std::map<std::string, std::size_t> rowsOf; // a box counts as two more
+    for (const auto &p : device_->parameters)
+        rowsOf[p.page] += groupsOf[p.page].insert(p.group).second ? 3 : 1;
+    constexpr std::size_t kColumns = 3, kManyBoxes = 6;
+    struct Page {
+        QHBoxLayout *layout = nullptr;
+        QVBoxLayout *column = nullptr; // only with many boxes
+        std::size_t rows = 0;          // so far
+    };
+    std::map<std::string, Page> pages;
     std::map<std::pair<std::string, std::string>, QFormLayout *> groups;
     for (std::size_t i = 0; i < device_->parameters.size(); ++i)
     {
@@ -1072,10 +1102,10 @@ QWidget *MainWindow::buildPages()
                 continue;
             }
         auto &page = pages[p.page];
-        if (!page)
+        if (!page.layout)
         {
             auto *content = new QWidget;
-            page = new QHBoxLayout(content);
+            page.layout = new QHBoxLayout(content);
             addTab(content, QString::fromStdString(p.page));
         }
         auto &group = groups[{p.page, p.group}];
@@ -1083,8 +1113,21 @@ QWidget *MainWindow::buildPages()
         {
             auto *box = new QGroupBox(QString::fromStdString(p.group));
             group = new QFormLayout(box);
-            page->addWidget(box, 1);
+            if (groupsOf[p.page].size() < kManyBoxes)
+                page.layout->addWidget(box, 1);
+            else
+            {
+                if (page.rows * kColumns >= static_cast<std::size_t>(page.layout->count()) * rowsOf[p.page])
+                {
+                    page.column = new QVBoxLayout;
+                    page.layout->addLayout(page.column, 1);
+                }
+                page.column->addWidget(box);
+                page.column->setAlignment(Qt::AlignTop);
+            }
+            page.rows += 2;
         }
+        ++page.rows;
         auto *widget = new ParameterWidget(p);
         group->addRow(QString::fromStdString(p.name), widget);
         widgets_.push_back(widget);
@@ -1150,15 +1193,22 @@ void MainWindow::refreshPorts()
 
 Connection MainWindow::connection() const
 {
-    return {in_->currentText().toStdString(), out_->currentText().toStdString(), channel_->value() - 1};
+    return {in_->currentText().toStdString(), out_->currentText().toStdString(), channel_->value() - 1,
+            deviceId_ ? deviceId_->value() : 0};
 }
 
 void MainWindow::loadSettings(const QSettings &settings)
 {
-    for (const auto &[box, key] : {std::pair{in_, "midi/in"}, std::pair{out_, "midi/out"}})
-        if (const int i = box->findText(settings.value(key).toString()); i >= 0)
+    // Each synth has its own connection; at first, the one used last for any.
+    const auto midi = [&](const QString &key) {
+        return settings.value(QString::fromStdString(device_->id) + '/' + key, settings.value("midi/" + key));
+    };
+    for (const auto &[box, key] : {std::pair{in_, "in"}, std::pair{out_, "out"}})
+        if (const int i = box->findText(midi(key).toString()); i >= 0)
             box->setCurrentIndex(i);
-    channel_->setValue(settings.value("midi/channel", 0).toInt() + 1);
+    channel_->setValue(midi("channel").toInt() + 1);
+    if (deviceId_)
+        deviceId_->setValue(midi("deviceId").toInt());
     if (controllerOn_)
         controllerOn_->setChecked(settings.value("midi/launchControlXl3", false).toBool());
     if (const int i = presetBank_->findData(settings.value("voice/bank").toInt()); i >= 0)
@@ -1174,12 +1224,18 @@ void MainWindow::loadSettings(const QSettings &settings)
 
 void MainWindow::saveSettings(QSettings &settings) const
 {
-    settings.setValue("midi/in", in_->currentText());
-    settings.setValue("midi/out", out_->currentText());
-    settings.setValue("midi/channel", channel_->value() - 1);
+    for (const auto &prefix : {QString("midi"), QString::fromStdString(device_->id)})
+    {
+        settings.setValue(prefix + "/in", in_->currentText());
+        settings.setValue(prefix + "/out", out_->currentText());
+        settings.setValue(prefix + "/channel", channel_->value() - 1);
+    }
+    if (deviceId_)
+        settings.setValue(QString::fromStdString(device_->id) + "/deviceId", deviceId_->value());
     if (controllerOn_)
         settings.setValue("midi/launchControlXl3", controllerOn_->isChecked());
-    settings.setValue("voice/bank", presetBank_->currentData());
+    if (presetBank_->count() > 0)
+        settings.setValue("voice/bank", presetBank_->currentData());
     settings.setValue("files/directory", directory_);
     settings.setValue("voices/visible", !voicesPanel_->isHidden());
     settings.setValue("keyboard/octave", octave_->value());
@@ -1244,7 +1300,7 @@ void MainWindow::buildMenus()
     deleteVoices_ = edit->addAction(tr("&Delete from library..."));
     deleteVoices_->setObjectName("deleteVoices");
 
-    auto *synth = menuBar()->addMenu(tr("&Synth"));
+    auto *synth = synthMenu_ = menuBar()->addMenu(tr("&Synth"));
     readBank_ = add(
         synth, tr("&Read bank from synth"), "readBank", [this] { readBank(); },
         tr("Reads all voices stored in the synth"));
@@ -1274,6 +1330,37 @@ void MainWindow::buildMenus()
     }
     connect(dark_, &QAction::triggered, this, [this] { setTheme(Theme::Dark); });
     connect(light_, &QAction::triggered, this, [this] { setTheme(Theme::Light); });
+}
+
+void MainWindow::offerSynths(const std::vector<std::shared_ptr<const DeviceDescription>> &synths)
+{
+    auto *before = synthMenu_->actions().value(0);
+    auto *group = new QActionGroup(this);
+    QAction *current = nullptr;
+    for (const auto &d : synths)
+    {
+        auto *action = group->addAction(QString::fromStdString(d->manufacturer + " " + d->model));
+        action->setObjectName(QString::fromStdString(d->id));
+        action->setCheckable(true);
+        synthMenu_->insertAction(before, action);
+        if (d->id == device_->id)
+        {
+            action->setChecked(true);
+            current = action;
+        }
+    }
+    synthMenu_->insertSeparator(before);
+    connect(group, &QActionGroup::triggered, this, [this, current](const QAction *action) {
+        if (action == current)
+            return;
+        nextSynth_ = action->objectName();
+        if (close())
+            return;
+        if (current)
+            current->setChecked(true);
+        if (!afterWrite_) // otherwise it closes once the bank is written
+            nextSynth_.clear();
+    });
 }
 
 void MainWindow::setTheme(Theme theme)
@@ -1494,6 +1581,7 @@ void MainWindow::showFailure(const QString &message)
 {
     endComparing();
     afterWrite_ = {};
+    nextSynth_.clear();
     replacing_.reset();
     loadingInto_ = false;
     auto text = std::exchange(sentMessage_, {}); // what went well before this
@@ -1634,7 +1722,8 @@ bool MainWindow::saveAs()
 bool MainWindow::saveFile(const QString &path)
 {
     QByteArray dump;
-    for (const auto &m : makeDriver_(channel_->value() - 1)->encodeEditBuffer(*editor_.patch()))
+    for (const auto &m :
+         makeDriver_(channel_->value() - 1, deviceId_ ? deviceId_->value() : 0)->encodeEditBuffer(*editor_.patch()))
         dump.append(reinterpret_cast<const char *>(m.data()), static_cast<qsizetype>(m.size()));
     if (const auto error = writeFile(path, dump); !error.isEmpty())
     {
@@ -1720,7 +1809,7 @@ void MainWindow::writeBankToSynth()
 // The synth's bank that can take the voices of a bank file, if any.
 std::optional<std::size_t> MainWindow::placeForBankFile() const
 {
-    const auto driver = makeDriver_(0);
+    const auto driver = makeDriver_(0, 0);
     for (std::size_t i = 0; i < device_->banks.size(); ++i)
         if (device_->banks[i].size == static_cast<int>(bankVoices_.size()) && !driver->requestBank(i).empty())
             return i;
@@ -1879,7 +1968,8 @@ void MainWindow::storeVoice()
     if (bankVoices_.empty())
     {
         showTab(bankTab_);
-        message_->showProblem(tr("Read the bank first, then choose where in it to put the voice."));
+        message_->showProblem(readableBank() ? tr("Read the bank first, then choose where in it to put the voice.")
+                                             : tr("Open a file with several voices first."));
         return;
     }
     if (const int row = askForPlace(); row >= 0)
@@ -1937,9 +2027,10 @@ bool MainWindow::saveBankFile(const QString &path)
     auto content = bankDump_;
     if (std::find(bankChanged_.begin(), bankChanged_.end(), true) != bankChanged_.end())
     {
-        const auto driver = makeDriver_(channel_->value() - 1);
+        const auto driver = makeDriver_(channel_->value() - 1, deviceId_ ? deviceId_->value() : 0);
         std::vector<Bytes> messages;
-        if (static_cast<int>(bankVoices_.size()) == device_->banks[bankIndex_].size)
+        if (static_cast<int>(bankVoices_.size()) == device_->banks[bankIndex_].size &&
+            !driver->requestBank(bankIndex_).empty())
             messages = driver->encodeBank(bankIndex_, bankVoices_);
         else
             for (const auto &p : bankVoices_)

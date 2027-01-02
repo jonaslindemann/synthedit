@@ -3,6 +3,7 @@
   "manufacturer": "E-mu",
   "model": "Proteus 2000",
   "driver": "proteus2000",
+  "deviceIds": 127,
   "encoding": "s14",
 
   "blocks": [
@@ -44,7 +45,7 @@
         "1/2", "1/1t", "1/2d", "1/1", "2/1t", "1/1d", "2/1"
       ] },
     "tunings": { "labels": [
-        "Equal", "Just C", "Vallotti", "19-Tone", "Gamelan", "Just C2", "Just C Minor", "Just C3",
+        "Equal", "Just C", "Just C2", "Just C Minor", "Just C3", "Vallotti", "19-Tone", "Gamelan",
         "Werckmeister III", "Kirnberger", "Scarlatti", "Repeating Octave", "User 1", "User 2", "User 3",
         "User 4", "User 5", "User 6", "User 7", "User 8", "User 9", "User 10", "User 11", "User 12"
       ] },
@@ -70,7 +71,7 @@
         "12% Pulse", "Pat: Octaves", "Pat: 5th + Oct", "Pat: Sus4 Trip", "Pat: Neener", "Sine 1, 2",
         "Sine 1, 3, 5", "Sine + Noise", "Hemiquaver"
       ] },
-    "envelopeModes": { "first": 1, "labels": ["Time", "Tempo"] },
+    "envelopeModes": { "first": 1, "labels": ["Time-based", "Tempo-based"] },
     "filters": { "values": [
         127, 0, 1, 2, 132, 133, 134, 136, 137, 8, 9, 16, 17, 18, 32, 33, 34, 146, 131, 140, 142, 147,
         148, 149, 150, 80, 81, 143, 141, 144, 151, 152, 153, 64, 65, 154, 155, 72, 156, 157, 135, 139,
@@ -198,8 +199,7 @@
         { "id": "lfo2.delay", "name": "Delay", "group": "LFO 2", "block": "preset", "offset": 82, "number": 1672, "min": -25, "max": 127, "names": "syncedTimes" },
         { "id": "lfo2.variation", "name": "Variation", "group": "LFO 2", "block": "preset", "offset": 84, "number": 1673, "min": 0, "max": 100 },
         { "id": "lfo2.sync", "name": "Sync", "group": "LFO 2", "block": "preset", "offset": 86, "number": 1674, "labels": ["Key Sync", "Free Run"] },
-        { "id": "volumeEnv.mode", "name": "Mode", "group": "Volume envelope", "block": "preset", "offset": 88, "number": 1793, "labels": ["Factory", "Time", "Tempo"] },
-        { "id": "volumeEnv.repeat", "name": "Repeat", "group": "Volume envelope", "block": "preset", "offset": 166, "number": 1832, "labels": "onOff" },
+        { "id": "volumeEnv.mode", "name": "Mode", "group": "Volume envelope", "block": "preset", "offset": 88, "number": 1793, "labels": ["Factory", "Time-based", "Tempo-based"] },
         { "id": "volumeEnv.attack1Rate", "name": "Attack 1 Rate", "group": "Volume envelope", "block": "preset", "offset": 90, "number": 1794, "min": 0, "max": 127 },
         { "id": "volumeEnv.attack1Level", "name": "Attack 1 Level", "group": "Volume envelope", "block": "preset", "offset": 92, "number": 1795, "min": 0, "max": 100 },
         { "id": "volumeEnv.decay1Rate", "name": "Decay 1 Rate", "group": "Volume envelope", "block": "preset", "offset": 94, "number": 1796, "min": 0, "max": 127 },
@@ -250,7 +250,7 @@
         { "id": "layer4", "page": "Cords 4", "base": { "preset": 1178 } }
       ],
       "parameters": [
-        { "repeat": 24, "first": 0, "offsetStep": 6, "numberStep": 3, "parameters": [
+        { "repeat": 24, "first": 1, "offsetStep": 6, "numberStep": 3, "parameters": [
           { "id": "cord{n}.source", "name": "Source", "group": "Cord {n}", "block": "preset", "offset": 172, "number": 1921, "labels": "layerCordSources" },
           { "id": "cord{n}.destination", "name": "Destination", "group": "Cord {n}", "block": "preset", "offset": 174, "number": 1922, "labels": "layerCordDestinations" },
           { "id": "cord{n}.amount", "name": "Amount", "group": "Cord {n}", "block": "preset", "offset": 176, "number": 1923, "min": -100, "max": 100 }
@@ -276,7 +276,7 @@
     { "id": "controllerJ", "name": "Controller J", "group": "Initial controller values", "page": "Preset", "block": "preset", "offset": 36, "number": 925, "min": -1, "max": 127, "names": "current" },
     { "id": "controllerK", "name": "Controller K", "group": "Initial controller values", "page": "Preset", "block": "preset", "offset": 38, "number": 926, "min": -1, "max": 127, "names": "current" },
     { "id": "controllerL", "name": "Controller L", "group": "Initial controller values", "page": "Preset", "block": "preset", "offset": 40, "number": 927, "min": -1, "max": 127, "names": "current" },
-    { "repeat": 12, "first": 0, "offsetStep": 6, "numberStep": 3, "parameters": [
+    { "repeat": 12, "first": 1, "offsetStep": 6, "numberStep": 3, "parameters": [
       { "id": "presetCord{n}.source", "name": "Source", "group": "Cord {n}", "page": "Preset Cords", "block": "preset", "offset": 48, "number": 931, "labels": "presetCordSources" },
       { "id": "presetCord{n}.destination", "name": "Destination", "group": "Cord {n}", "page": "Preset Cords", "block": "preset", "offset": 50, "number": 932, "labels": "presetCordDestinations" },
       { "id": "presetCord{n}.amount", "name": "Amount", "group": "Cord {n}", "page": "Preset Cords", "block": "preset", "offset": 52, "number": 933, "min": -100, "max": 100 }

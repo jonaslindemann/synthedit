@@ -17,6 +17,7 @@ struct FakeProteus2000 : MidiTransport {
     std::map<std::pair<int, int>, Patch> stored; // by ROM and number
     int presetSelect = 0, layerSelect = 0;       // where edits go; as unhelpful as possible at first
     int editsOfStoredPresets = 0;
+    bool loadsLate = false; // settings of a new effect algorithm arrive after the edits with it
     bool silent = false, corrupt = false, losesPacket = false, ignoresProgramChanges = false;
 
     FakeProteus2000(std::shared_ptr<const DeviceDescription> d, int deviceId, int channel, SysexInbox &i)
@@ -26,6 +27,9 @@ struct FakeProteus2000 : MidiTransport {
         {
             Patch p(d);
             p.setName((rom ? "rom:" : "usr:") + std::to_string(number));
+            for (const auto &def : d->parameters)
+                if (!def.accepts(p.get(def)))
+                    p.set(def, def.valueOfLabel(0));
             p.set("layer1.instrumentRom", kRom);
             stored.emplace(std::pair{rom, number}, p);
         }
@@ -36,6 +40,8 @@ struct FakeProteus2000 : MidiTransport {
     {
         if (silent)
             return;
+        if (late_ && Clock::now() >= lateAt_)
+            loadSettings(std::exchange(late_, 0));
         if (m[0] == (0xB0 | channel_) && m[1] == 0)
             rom_ = m[2];
         else if (m[0] == (0xB0 | channel_) && m[1] == 32)
@@ -92,6 +98,8 @@ private:
     int id_, channel_;
     int rom_ = 0, bank_ = 0, number_ = 0;
     bool editsHeard_ = true;
+    int late_ = 0;
+    Clock::time_point lateAt_{};
 
     static void require(bool ok)
     {
@@ -128,20 +136,59 @@ private:
             return;
         }
         // A new algorithm comes with its own settings.
-        for (const int setting : {1154, 1155})
-            if (number == 1153)
-                edit(setting, 64);
-        for (const int setting : {1161, 1162})
-            if (number == 1160)
-                edit(setting, 9);
+        if (number == 1153 || number == 1160)
+        {
+            loadSettings(number);
+            if (loadsLate)
+            {
+                late_ = number;
+                lateAt_ = Clock::now() + Millis(50);
+            }
+        }
+        if (const auto *p = find(number))
+        {
+            patch.set(*p, value);
+            adjust(number);
+            if (editsHeard_)
+                heard = patch;
+        }
+    }
+
+    void loadSettings(int algorithm)
+    {
+        for (const int setting : {1, 2})
+            for (auto *p : {&patch, &heard})
+                p->set(*find(algorithm + setting), algorithm == 1153 ? 64 : 9);
+    }
+
+    const ParameterDef *find(int number) const
+    {
         for (const auto &p : device_->parameters)
             if (p.number == number &&
                 (number < 1409 || p.id.starts_with("layer" + std::to_string(layerSelect + 1) + ".")))
-            {
-                patch.set(p, value);
-                if (editsHeard_)
-                    heard.set(p, value);
-            }
+                return &p;
+        return nullptr;
+    }
+
+    // What the real one does by itself.
+    void adjust(int number)
+    {
+        const auto get = [&](int n) { return patch.get(*find(n)); };
+        const auto limit = [&](int low, int high, int lowFade = 0, int highFade = 0) {
+            if (number != low && number != high && number != lowFade && number != highFade)
+                return;
+            if (get(low) > get(high))
+                patch.set(*find(number == low ? high : low), get(number == low ? low : high));
+            for (const int fade : {lowFade, highFade})
+                if (fade && get(fade) > get(high) - get(low))
+                    patch.set(*find(fade), get(high) - get(low));
+        };
+        for (const int first : {1413, 1417, 1421})
+            limit(first, first + 2, first + 1, first + 3);
+        for (const int first : {1039, 1286, 1288, 1295, 1297})
+            limit(first, first + 1);
+        if (const int b = get(1160); (number == 1160 || number == 1163) && (b < 18 || b > 26))
+            patch.set(*find(1163), 0);
     }
 
     void dump(int number, int rom)

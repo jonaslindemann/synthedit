@@ -38,9 +38,13 @@ All are connected through WIDI Bluetooth MIDI adapters.
 - Launch Control XL 3 as a controller: works with the real one and the real TX81Z.
 - Proteus 2000: `p2k_cli` reads identity, ROMs, presets and names from the real synth (over
   WIDI), changes single parameters of the edit buffer (layer 1's volume) and sends whole
-  presets to it, verified by read-back and by ear. The driver works there for reading, sending and editing: all 739
+  presets to it, verified by read-back and by ear. The driver works there for reading, sending and editing: all 735
   parameters changed one by one (`p2k_cli editall`). Selecting stored presets is tested only
-  against the simulated synth. The window does not know this synth yet.
+  against the simulated synth.
+- The window works with the Proteus 2000 too (Synth menu): reading, sending, edits, files and
+  library. Tested only against the simulated synth; the driver's rules for values that change
+  others match the real one (`p2k_cli editall`). Its pages are generated. Stored presets cannot
+  be chosen in the window yet.
 - Missing: TX81Z performances (PCED/PMEM), JV drivers.
 
 ## Build and test
@@ -95,7 +99,7 @@ depend only on `core`.
   all MIDI on its own thread. NoteKeyboard plays notes from the computer keyboard
   (Renoise layout, by scan code, through an application event filter) or the mouse;
   notes bypass PacedSender so that they are not late. Specific to
-  some synths are `main.cpp` and FmPage (with fm_views), the editor page for descriptions
+  some synths are `main.cpp` (`application.cpp` shows one window per synth, one after the other) and FmPage (with fm_views), the editor page for descriptions
   with the driver `yamaha4op`: one operator at a time, algorithm and envelope drawn. Parameters it
   does not show, and those of other synths, get generated pages. VoiceLibrary keeps the library in SQLite through Qt Sql
   (`library.sqlite` in the user's application data folder).
@@ -216,20 +220,22 @@ firmware 2.26, 512 user presets, one ROM with ID 4 (1024 presets, 1174 instrumen
   layer 1 and the common part with the dump; Edisyn's "junk" value is parameter 1834.
 - `tests/data/proteus2000_ranges.txt` has the ranges the synth reported (`p2k_cli table`); the
   description must agree. Not usable: the maximum -1 of ROM objects (instrument, riff...), and
-  effect B's delay, which was 0 to 0 with the algorithm in use; -12 to 127 is from Edisyn.
+  effect B's delay, which was 0 to 0 with the algorithm in use; it is -12 to 127 with others.
 - 50 presets from ROM and user memory have no value that the description does not know.
-- Not confirmed on the display: the order of the keyboard tunings (the specification and Edisyn
-  disagree; the former is used), parameter 1832 (not in the specification, taken for the volume
-  envelope's repeat) and that cords are numbered from 0. LFO, glide and filter frequencies are
-  shown as raw numbers; the specification has formulas for glide and filter.
+- Seen on the display: cords are numbered from 1; the volume envelope has no repeat, so parameter
+  1832 (not in the specification) is left out; the order of the keyboard tunings, which is
+  Edisyn's and not the specification's (value 5 is Vallotti).
+  LFO, glide and filter frequencies are shown as raw numbers; the specification has formulas
+  for glide and filter.
 - Edits go to the preset that parameter 897 selects (-1: edit buffer) and the layer in 898 (0-3).
   The driver puts both and the edit in one message, so that an edit cannot reach a stored preset
   or the wrong layer.
 - Values change others, in the synth: a new effect algorithm loads settings of the effect (the
   driver sends the patch's own along). A low limit (key, velocity, realtime, arpeggiator, links)
-  above the high one pushes it up, and the other way round; a fade is cut to high - low. The
-  window must do the same to its patch; not written yet. Effect B's delay stays 0 with some
-  algorithms.
+  above the high one pushes it up, and the other way round; a fade is cut to high - low. Effect
+  B's delay is 0 except with algorithms 18-26. `SynthDriver::edited` does the same to the patch.
+  The synth loads the settings of an algorithm late, often after it has taken those sent with it,
+  so they are sent again after 120 ms (`followUp`; 20 ms was too short at times, 60 ms never).
 - The device id (0-126) is not the MIDI channel: a connection needs both. Banks depend on the
   installed ROMs: `Proteus2000Driver::withBanks`.
 - The synth reports each parameter's range and default (command 04). Several ranges in the
